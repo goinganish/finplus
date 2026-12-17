@@ -2,9 +2,6 @@ name: Build and Release FinPulse APK
 
 on:
   push:
-    branches:
-      - main
-      - master
   workflow_dispatch:
 
 permissions:
