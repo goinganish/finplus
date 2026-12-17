@@ -1,0 +1,664 @@
+package com.example
+
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.auth.signOutUser
+import com.example.data.FinanceRepository
+import com.example.data.model.BudgetCategory
+import com.example.data.model.ExpenseEntry
+import com.example.data.model.IncomeEntry
+import com.example.data.model.UiState
+import com.example.domain.FinanceAnalytics
+import com.example.notifications.DailyDigestStore
+import com.example.notifications.DailyReportScheduler
+import com.example.notifications.FinanceNotificationHelper
+import com.example.ui.FinanceViewModel
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.BudgetPlannerScreen
+import com.example.ui.screens.OverviewScreen
+import com.example.ui.screens.ReportsScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.sheets.AddEditCategorySheet
+import com.example.ui.sheets.AddEditExpenseSheet
+import com.example.ui.sheets.AddEditIncomeSheet
+import com.example.ui.sheets.AddSmartRuleSheet
+import com.example.ui.sheets.DailyDigestReportSheet
+import com.example.ui.theme.FinPulseTheme
+import com.example.widget.FinPulseWidgetProvider
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.Calendar
+
+data class LaunchAction(
+    val openQuickAdd: Boolean = false,
+    val presetCategoryId: String? = null,
+    val openDailyReport: Boolean = false,
+    val openBudgetTab: Boolean = false,
+    val nonce: Long = System.nanoTime()
+)
+
+class MainActivity : ComponentActivity() {
+
+    private val _launchAction = MutableStateFlow<LaunchAction?>(null)
+    val launchAction = _launchAction.asStateFlow()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        FinanceNotificationHelper.ensureChannels(this)
+        handleIncomingIntent(intent)
+
+        setContent {
+            FinPulseTheme {
+                val pendingAction by launchAction.collectAsStateWithLifecycle()
+                FinPulseRoot(
+                    launchAction = pendingAction,
+                    onConsumeLaunchAction = { _launchAction.value = null }
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val openQuickAdd = intent.getBooleanExtra(EXTRA_OPEN_QUICK_ADD, false)
+        val presetCat = intent.getStringExtra(EXTRA_PRESET_CATEGORY_ID)
+        val openDailyReport = intent.getBooleanExtra(EXTRA_OPEN_DAILY_REPORT, false)
+        val openBudget = intent.getBooleanExtra(EXTRA_OPEN_BUDGET_TAB, false)
+        if (openQuickAdd || openDailyReport || openBudget) {
+            _launchAction.value = LaunchAction(
+                openQuickAdd = openQuickAdd,
+                presetCategoryId = presetCat,
+                openDailyReport = openDailyReport,
+                openBudgetTab = openBudget
+            )
+            intent.removeExtra(EXTRA_OPEN_QUICK_ADD)
+            intent.removeExtra(EXTRA_PRESET_CATEGORY_ID)
+            intent.removeExtra(EXTRA_OPEN_DAILY_REPORT)
+            intent.removeExtra(EXTRA_OPEN_BUDGET_TAB)
+        }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_QUICK_ADD = "extra_open_quick_add"
+        const val EXTRA_PRESET_CATEGORY_ID = "extra_preset_category_id"
+        const val EXTRA_OPEN_DAILY_REPORT = "extra_open_daily_report"
+        const val EXTRA_OPEN_BUDGET_TAB = "extra_open_budget_tab"
+    }
+}
+
+private enum class FinPulseTab(
+    val titleRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+) {
+    OVERVIEW(R.string.nav_overview, Icons.Rounded.Home, Icons.Outlined.Home),
+    BUDGET(R.string.nav_budget, Icons.Rounded.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet),
+    REPORTS(R.string.nav_reports, Icons.Rounded.BarChart, Icons.Outlined.BarChart),
+    SETTINGS(R.string.nav_settings, Icons.Rounded.Tune, Icons.Outlined.Tune)
+}
+
+@Composable
+private fun FinPulseRoot(
+    launchAction: LaunchAction?,
+    onConsumeLaunchAction: () -> Unit
+) {
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    val user = currentUser
+    if (user == null) {
+        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+    } else {
+        key(user.uid) {
+            AuthenticatedFinPulseApp(
+                currentUserId = user.uid,
+                userDisplayName = user.displayName,
+                userEmail = user.email,
+                launchAction = launchAction,
+                onConsumeLaunchAction = onConsumeLaunchAction
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedFinPulseApp(
+    currentUserId: String,
+    userDisplayName: String?,
+    userEmail: String?,
+    launchAction: LaunchAction?,
+    onConsumeLaunchAction: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    val viewModel: FinanceViewModel = viewModel(
+        key = currentUserId,
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                FinanceViewModel(
+                    repository = FinanceRepository(db),
+                    currentUserId = currentUserId,
+                    initialDisplayName = userDisplayName
+                )
+            }
+        }
+    )
+
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var activeTab by rememberSaveable { mutableStateOf(FinPulseTab.OVERVIEW) }
+    var showExpenseSheet by remember { mutableStateOf(false) }
+    var editingExpense by remember { mutableStateOf<ExpenseEntry?>(null) }
+    var presetCategoryId by remember { mutableStateOf<String?>(null) }
+
+    var showIncomeSheet by remember { mutableStateOf(false) }
+    var editingIncome by remember { mutableStateOf<IncomeEntry?>(null) }
+
+    var showCategorySheet by remember { mutableStateOf(false) }
+    var editingCategory by remember { mutableStateOf<BudgetCategory?>(null) }
+
+    var showSmartRuleSheet by remember { mutableStateOf(false) }
+    var showDailyReportSheet by remember { mutableStateOf(false) }
+
+    var hasNotifPermission by remember {
+        mutableStateOf(FinanceNotificationHelper.hasNotificationPermission(context))
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted
+        if (granted) {
+            viewModel.showMessage("Budget alerts & 9 PM daily reports enabled")
+        }
+    }
+
+    val requestNotificationPermission: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            hasNotifPermission = true
+        }
+    }
+
+    // Return to Overview tab on system Back press from secondary tabs
+    BackHandler(enabled = activeTab != FinPulseTab.OVERVIEW) {
+        activeTab = FinPulseTab.OVERVIEW
+    }
+
+    // Handle snackbars
+    LaunchedEffect(snackbarMessage) {
+        snackbarMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.consumeSnackbar()
+        }
+    }
+
+    // Dispatch real Android push notifications whenever a budget threshold is crossed
+    LaunchedEffect(viewModel) {
+        viewModel.budgetAlerts.collect { alert ->
+            FinanceNotificationHelper.sendBudgetAlertNotification(
+                context = context,
+                categoryId = alert.categoryId,
+                categoryName = alert.categoryName,
+                spentCents = alert.spentCents,
+                limitCents = alert.limitCents,
+                usagePercent = alert.usagePercent,
+                currencySymbol = alert.currencySymbol,
+                exceeded = alert.exceeded
+            )
+        }
+    }
+
+    // Sync local snapshot for the 9 PM BroadcastReceiver & Home Screen Quick-Add Widget
+    val successData = (uiState as? UiState.Success)?.data
+    LaunchedEffect(successData) {
+        if (successData != null) {
+            DailyDigestStore.saveSnapshot(
+                context = context,
+                digest = successData.dailyDigest,
+                currencySymbol = successData.currencySymbol,
+                dailyReportEnabled = successData.settings.dailyReportEnabled,
+                dailyReportHour = successData.settings.dailyReportHour.toInt(),
+                dailyReportMinute = successData.settings.dailyReportMinute.toInt()
+            )
+            DailyReportScheduler.scheduleDailyReport(
+                context = context,
+                enabled = successData.settings.dailyReportEnabled,
+                hour = successData.settings.dailyReportHour.toInt(),
+                minute = successData.settings.dailyReportMinute.toInt()
+            )
+            FinPulseWidgetProvider.refreshAllWidgets(context)
+
+            // Automatically present the Daily Report once per evening at/after the configured 9 PM hour
+            if (successData.settings.dailyReportEnabled && !DailyDigestStore.hasShownInAppNightlyReportToday(context)) {
+                val nowCal = Calendar.getInstance()
+                val nowMinutes = nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE)
+                val targetMinutes = successData.settings.dailyReportHour.toInt() * 60 +
+                    successData.settings.dailyReportMinute.toInt()
+                if (nowMinutes >= targetMinutes && successData.expenses.isNotEmpty()) {
+                    DailyDigestStore.markInAppNightlyReportShownToday(context)
+                    showDailyReportSheet = true
+                }
+            }
+        }
+    }
+
+    // Handle deep links from Home Screen Widget or Push Notifications
+    LaunchedEffect(launchAction, successData != null) {
+        val action = launchAction ?: return@LaunchedEffect
+        if (successData == null) return@LaunchedEffect
+        when {
+            action.openQuickAdd -> {
+                editingExpense = null
+                presetCategoryId = action.presetCategoryId
+                showExpenseSheet = true
+            }
+            action.openDailyReport -> {
+                showDailyReportSheet = true
+            }
+            action.openBudgetTab -> {
+                activeTab = FinPulseTab.BUDGET
+            }
+        }
+        onConsumeLaunchAction()
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useNavRail = maxWidth >= 600.dp
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (useNavRail) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        FinPulseTab.entries.forEach { tab ->
+                            val selected = activeTab == tab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { activeTab = tab },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = stringResource(tab.titleRes)
+                                    )
+                                },
+                                label = { Text(stringResource(tab.titleRes)) },
+                                modifier = Modifier.testTag("nav_rail_${tab.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                Scaffold(
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    floatingActionButton = {
+                        if (successData != null && activeTab != FinPulseTab.SETTINGS) {
+                            ExtendedFloatingActionButton(
+                                onClick = {
+                                    editingExpense = null
+                                    presetCategoryId = null
+                                    showExpenseSheet = true
+                                },
+                                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                                text = { Text("Expense") },
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.testTag("fab_add_expense")
+                            )
+                        }
+                    },
+                    bottomBar = {
+                        if (!useNavRail) {
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ) {
+                                FinPulseTab.entries.forEach { tab ->
+                                    val selected = activeTab == tab
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { activeTab = tab },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                contentDescription = stringResource(tab.titleRes)
+                                            )
+                                        },
+                                        label = { Text(stringResource(tab.titleRes)) },
+                                        modifier = Modifier.testTag("nav_bar_${tab.name.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                ) { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = 720.dp)
+                        ) {
+                            when (val current = uiState) {
+                                UiState.Loading -> {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            CircularProgressIndicator()
+                                            Text(
+                                                text = "Syncing your ledger...",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+
+                                is UiState.Error -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(24.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Text(
+                                                text = "Unable to load ledger",
+                                                style = MaterialTheme.typography.headlineSmall
+                                            )
+                                            Text(
+                                                text = current.message,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Button(onClick = {
+                                                signOutUser(credentialManager, scope)
+                                            }) {
+                                                Text("Sign Out & Retry")
+                                            }
+                                        }
+                                    }
+                                }
+
+                                is UiState.Success -> {
+                                    val data = current.data
+                                    Crossfade(
+                                        targetState = activeTab,
+                                        label = "main_tab_crossfade"
+                                    ) { tab ->
+                                        when (tab) {
+                                            FinPulseTab.OVERVIEW -> OverviewScreen(
+                                                state = data,
+                                                hasNotificationPermission = hasNotifPermission,
+                                                onRequestNotificationPermission = requestNotificationPermission,
+                                                onAddExpenseClick = {
+                                                    editingExpense = null
+                                                    presetCategoryId = null
+                                                    showExpenseSheet = true
+                                                },
+                                                onAddIncomeClick = {
+                                                    editingIncome = null
+                                                    showIncomeSheet = true
+                                                },
+                                                onOpenDailyReport = { showDailyReportSheet = true },
+                                                onOpenBudgetPlanner = { activeTab = FinPulseTab.BUDGET },
+                                                onEditExpense = { exp ->
+                                                    editingExpense = exp
+                                                    presetCategoryId = null
+                                                    showExpenseSheet = true
+                                                }
+                                            )
+
+                                            FinPulseTab.BUDGET -> BudgetPlannerScreen(
+                                                state = data,
+                                                onAddIncome = {
+                                                    editingIncome = null
+                                                    showIncomeSheet = true
+                                                },
+                                                onEditIncome = { inc ->
+                                                    editingIncome = inc
+                                                    showIncomeSheet = true
+                                                },
+                                                onToggleIncomeActive = viewModel::toggleIncomeActive,
+                                                onDeleteIncome = viewModel::deleteIncome,
+                                                onAddCategory = {
+                                                    editingCategory = null
+                                                    showCategorySheet = true
+                                                },
+                                                onEditCategory = { cat ->
+                                                    editingCategory = cat
+                                                    showCategorySheet = true
+                                                },
+                                                onUpdateCategoryAllocation = viewModel::updateCategoryAllocation,
+                                                onAutoBalance100 = viewModel::autoBalanceCategoriesTo100,
+                                                onAddSmartRule = { showSmartRuleSheet = true },
+                                                onToggleSmartRule = viewModel::toggleSmartRule,
+                                                onDeleteSmartRule = viewModel::deleteSmartRule
+                                            )
+
+                                            FinPulseTab.REPORTS -> ReportsScreen(
+                                                state = data,
+                                                onSelectMode = viewModel::selectReportMode,
+                                                onSelectCustomRange = viewModel::selectCustomDateRange,
+                                                onEditExpense = { exp ->
+                                                    editingExpense = exp
+                                                    presetCategoryId = null
+                                                    showExpenseSheet = true
+                                                }
+                                            )
+
+                                            FinPulseTab.SETTINGS -> SettingsScreen(
+                                                state = data,
+                                                userEmail = userEmail,
+                                                hasNotificationPermission = hasNotifPermission,
+                                                onRequestNotificationPermission = requestNotificationPermission,
+                                                onUpdateCurrency = { sym ->
+                                                    viewModel.updateSettings(currencySymbol = sym)
+                                                },
+                                                onUpdateAlertThreshold = { pct ->
+                                                    viewModel.updateSettings(alertThresholdPercent = pct)
+                                                },
+                                                onUpdateDailyReport = { enabled, hour, minute ->
+                                                    viewModel.updateSettings(
+                                                        dailyReportEnabled = enabled,
+                                                        dailyReportHour = hour,
+                                                        dailyReportMinute = minute
+                                                    )
+                                                },
+                                                onOpenDailyReportPreview = { showDailyReportSheet = true },
+                                                onSendTestDailyNotification = {
+                                                    FinanceNotificationHelper.sendDailyReportNotification(context)
+                                                    viewModel.showMessage("9 PM Daily Report notification sent")
+                                                },
+                                                onWidgetPinFeedback = viewModel::showMessage,
+                                                onSignOut = {
+                                                    signOutUser(credentialManager, scope)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Modal Bottom Sheets ---
+    if (showExpenseSheet && successData != null) {
+        AddEditExpenseSheet(
+            editingExpense = editingExpense,
+            presetCategoryId = presetCategoryId,
+            categories = successData.categories,
+            currencySymbol = successData.currencySymbol,
+            suggestCategory = viewModel::suggestCategoryFor,
+            onSave = viewModel::saveExpense,
+            onDelete = viewModel::deleteExpense,
+            onDismiss = {
+                showExpenseSheet = false
+                editingExpense = null
+                presetCategoryId = null
+            }
+        )
+    }
+
+    if (showIncomeSheet && successData != null) {
+        AddEditIncomeSheet(
+            editingIncome = editingIncome,
+            currencySymbol = successData.currencySymbol,
+            onSave = viewModel::saveIncome,
+            onDelete = viewModel::deleteIncome,
+            onDismiss = {
+                showIncomeSheet = false
+                editingIncome = null
+            }
+        )
+    }
+
+    if (showCategorySheet && successData != null) {
+        AddEditCategorySheet(
+            editingCategory = editingCategory,
+            onSave = viewModel::saveCategory,
+            onDelete = viewModel::deleteCategory,
+            onDismiss = {
+                showCategorySheet = false
+                editingCategory = null
+            }
+        )
+    }
+
+    if (showSmartRuleSheet && successData != null) {
+        AddSmartRuleSheet(
+            categories = successData.categories,
+            onSave = { kw, cat -> viewModel.saveSmartRule(null, kw, cat, autoLearned = false, enabled = true) },
+            onDismiss = { showSmartRuleSheet = false }
+        )
+    }
+
+    if (showDailyReportSheet && successData != null) {
+        DailyDigestReportSheet(
+            digest = successData.dailyDigest,
+            currencySymbol = successData.currencySymbol,
+            reportTimeLabel = FinanceAnalytics.formatTime12Hour(
+                successData.settings.dailyReportHour.toInt(),
+                successData.settings.dailyReportMinute.toInt()
+            ),
+            categories = successData.categories,
+            onDismiss = { showDailyReportSheet = false }
+        )
+    }
+}

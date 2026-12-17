@@ -1,0 +1,315 @@
+{
+  "entities": {
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Per-user finance preferences, budget alert thresholds, and 9 PM nightly report schedule.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching path userId."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name shown in greetings."
+        },
+        "currencySymbol": {
+          "type": "string",
+          "description": "Currency symbol such as $, €, £, ₹."
+        },
+        "alertThresholdPercent": {
+          "type": "integer",
+          "description": "Percentage threshold (50-99) at which near-limit budget notifications fire."
+        },
+        "dailyReportEnabled": {
+          "type": "boolean",
+          "description": "Whether the nightly daily report notification is enabled."
+        },
+        "dailyReportHour": {
+          "type": "integer",
+          "description": "Hour of day (0-23, default 21 for 9 PM) for the nightly daily report."
+        },
+        "dailyReportMinute": {
+          "type": "integer",
+          "description": "Minute of hour (0-59, default 0) for the nightly daily report."
+        },
+        "seededDefaults": {
+          "type": "boolean",
+          "description": "Whether initial default budget categories have been created."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "currencySymbol",
+        "alertThresholdPercent",
+        "dailyReportEnabled",
+        "dailyReportHour",
+        "dailyReportMinute",
+        "seededDefaults",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "IncomeEntry": {
+      "title": "IncomeEntry",
+      "description": "Manual one-time income or recurring salary/income stream.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Income source label such as Monthly Salary or Freelance."
+        },
+        "amountCents": {
+          "type": "integer",
+          "description": "Amount stored in integer cents (> 0)."
+        },
+        "recurring": {
+          "type": "boolean",
+          "description": "True if recurring income like a salary, false if one-time manual entry."
+        },
+        "frequency": {
+          "type": "string",
+          "enum": ["ONCE", "WEEKLY", "BIWEEKLY", "MONTHLY", "YEARLY"],
+          "description": "Recurrence frequency for budgeting normalization."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this income entry is currently active in budget calculations."
+        },
+        "dateEpochMillis": {
+          "type": "integer",
+          "description": "Date of income receipt or start date in epoch milliseconds."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional user note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "amountCents",
+        "recurring",
+        "frequency",
+        "active",
+        "dateEpochMillis",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BudgetCategory": {
+      "title": "BudgetCategory",
+      "description": "Expense category with percentage allocation of planned monthly income.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the budget category."
+        },
+        "iconKey": {
+          "type": "string",
+          "description": "Icon identifier mapped in UI."
+        },
+        "colorHex": {
+          "type": "integer",
+          "description": "ARGB color value as 64-bit integer."
+        },
+        "allocationPercent": {
+          "type": "integer",
+          "description": "Percentage (0-100) of monthly income planned for this category."
+        },
+        "sortOrder": {
+          "type": "integer",
+          "description": "Display ordering index."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "iconKey",
+        "colorHex",
+        "allocationPercent",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ExpenseEntry": {
+      "title": "ExpenseEntry",
+      "description": "Daily expense transaction linked to a budget category.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Merchant or expense description."
+        },
+        "amountCents": {
+          "type": "integer",
+          "description": "Amount stored in integer cents (> 0)."
+        },
+        "categoryId": {
+          "type": "string",
+          "description": "Reference ID of the BudgetCategory document."
+        },
+        "categoryName": {
+          "type": "string",
+          "description": "Denormalized category name for resilient display."
+        },
+        "dateEpochMillis": {
+          "type": "integer",
+          "description": "Expense date in epoch milliseconds."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional expense note."
+        },
+        "autoCategorized": {
+          "type": "boolean",
+          "description": "True if a smart budgeting rule suggested the category."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "amountCents",
+        "categoryId",
+        "categoryName",
+        "dateEpochMillis",
+        "autoCategorized",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SmartRule": {
+      "title": "SmartRule",
+      "description": "Learned or user-defined keyword-to-category auto-categorization rule.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "keyword": {
+          "type": "string",
+          "description": "Normalized lowercase keyword or merchant token."
+        },
+        "categoryId": {
+          "type": "string",
+          "description": "Target BudgetCategory document ID."
+        },
+        "categoryName": {
+          "type": "string",
+          "description": "Denormalized target category name."
+        },
+        "autoLearned": {
+          "type": "boolean",
+          "description": "True if automatically learned from expense history, false if user-created."
+        },
+        "matchCount": {
+          "type": "integer",
+          "description": "Number of times this mapping has been confirmed."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this rule participates in auto-categorization."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "keyword",
+        "categoryId",
+        "categoryName",
+        "autoLearned",
+        "matchCount",
+        "enabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "User finance profile, budget alert threshold, and 9 PM daily report settings."
+    },
+    "/users/{userId}/incomes/{incomeId}": {
+      "schema": { "$ref": "#/entities/IncomeEntry" },
+      "description": "User's manual and recurring income streams."
+    },
+    "/users/{userId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/BudgetCategory" },
+      "description": "User's expense categories and percentage budget allocations."
+    },
+    "/users/{userId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ExpenseEntry" },
+      "description": "User's daily expense records."
+    },
+    "/users/{userId}/smart_rules/{ruleId}": {
+      "schema": { "$ref": "#/entities/SmartRule" },
+      "description": "User's learned and custom auto-categorization budgeting rules."
+    }
+  }
+}

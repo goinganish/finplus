@@ -1,0 +1,258 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global primitive helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Validation Blueprints ---
+
+    function isValidUserSettings(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.currencySymbol is string && data.currencySymbol.size() >= 1 && data.currencySymbol.size() <= 5 &&
+        data.alertThresholdPercent is int && data.alertThresholdPercent >= 50 && data.alertThresholdPercent <= 99 &&
+        data.dailyReportEnabled is bool &&
+        data.dailyReportHour is int && data.dailyReportHour >= 0 && data.dailyReportHour <= 23 &&
+        data.dailyReportMinute is int && data.dailyReportMinute >= 0 && data.dailyReportMinute <= 59 &&
+        data.seededDefaults is bool &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidIncomeEntry(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+        data.amountCents is int && data.amountCents >= 1 && data.amountCents <= 100000000000 &&
+        data.recurring is bool &&
+        data.frequency is string && data.frequency in ['ONCE', 'WEEKLY', 'BIWEEKLY', 'MONTHLY', 'YEARLY'] &&
+        data.active is bool &&
+        data.dateEpochMillis is int && data.dateEpochMillis > 0 &&
+        (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 240)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBudgetCategory(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.iconKey is string && data.iconKey.size() >= 1 && data.iconKey.size() <= 40 &&
+        data.colorHex is int &&
+        data.allocationPercent is int && data.allocationPercent >= 0 && data.allocationPercent <= 100 &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidExpenseEntry(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.amountCents is int && data.amountCents >= 1 && data.amountCents <= 100000000000 &&
+        data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 128 &&
+        data.categoryName is string && data.categoryName.size() >= 1 && data.categoryName.size() <= 60 &&
+        data.dateEpochMillis is int && data.dateEpochMillis > 0 &&
+        (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 240)) &&
+        data.autoCategorized is bool &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSmartRule(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.keyword is string && data.keyword.size() >= 1 && data.keyword.size() <= 80 &&
+        data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 128 &&
+        data.categoryName is string && data.categoryName.size() >= 1 && data.categoryName.size() <= 60 &&
+        data.autoLearned is bool &&
+        data.matchCount is int && data.matchCount >= 0 && data.matchCount <= 1000000 &&
+        data.enabled is bool &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // --- Collection Match Rules ---
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll([
+          'userId', 'displayName', 'currencySymbol', 'alertThresholdPercent',
+          'dailyReportEnabled', 'dailyReportHour', 'dailyReportMinute',
+          'seededDefaults', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'displayName', 'currencySymbol', 'alertThresholdPercent',
+          'dailyReportEnabled', 'dailyReportHour', 'dailyReportMinute',
+          'seededDefaults', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidUserSettings(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserSettings(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'currencySymbol', 'alertThresholdPercent',
+            'dailyReportEnabled', 'dailyReportHour', 'dailyReportMinute',
+            'seededDefaults', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /incomes/{incomeId} {
+        allow get: if isOwner(userId) && isValidId(incomeId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(incomeId) &&
+          incoming().keys().hasAll([
+            'userId', 'title', 'amountCents', 'recurring', 'frequency',
+            'active', 'dateEpochMillis', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'title', 'amountCents', 'recurring', 'frequency',
+            'active', 'dateEpochMillis', 'note', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidIncomeEntry(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(incomeId) &&
+          isValidIncomeEntry(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'amountCents', 'recurring', 'frequency',
+              'active', 'dateEpochMillis', 'note', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(incomeId);
+      }
+
+      match /categories/{categoryId} {
+        allow get: if isOwner(userId) && isValidId(categoryId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(categoryId) &&
+          incoming().keys().hasAll([
+            'userId', 'name', 'iconKey', 'colorHex', 'allocationPercent',
+            'sortOrder', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'name', 'iconKey', 'colorHex', 'allocationPercent',
+            'sortOrder', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidBudgetCategory(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(categoryId) &&
+          isValidBudgetCategory(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'iconKey', 'colorHex', 'allocationPercent',
+              'sortOrder', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(categoryId);
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isOwner(userId) && isValidId(expenseId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(expenseId) &&
+          incoming().keys().hasAll([
+            'userId', 'title', 'amountCents', 'categoryId', 'categoryName',
+            'dateEpochMillis', 'autoCategorized', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'title', 'amountCents', 'categoryId', 'categoryName',
+            'dateEpochMillis', 'note', 'autoCategorized', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidExpenseEntry(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(expenseId) &&
+          isValidExpenseEntry(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'amountCents', 'categoryId', 'categoryName',
+              'dateEpochMillis', 'note', 'autoCategorized', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(expenseId);
+      }
+
+      match /smart_rules/{ruleId} {
+        allow get: if isOwner(userId) && isValidId(ruleId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(ruleId) &&
+          incoming().keys().hasAll([
+            'userId', 'keyword', 'categoryId', 'categoryName',
+            'autoLearned', 'matchCount', 'enabled', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'keyword', 'categoryId', 'categoryName',
+            'autoLearned', 'matchCount', 'enabled', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidSmartRule(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(ruleId) &&
+          isValidSmartRule(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'keyword', 'categoryId', 'categoryName',
+              'autoLearned', 'matchCount', 'enabled', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(ruleId);
+      }
+    }
+  }
+}

@@ -1,0 +1,429 @@
+package com.example.ui.screens
+
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.os.Build
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Widgets
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.domain.FinanceAnalytics
+import com.example.ui.FinanceDashboardState
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.widget.FinPulseWidgetProvider
+import kotlin.math.roundToLong
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    state: FinanceDashboardState,
+    userEmail: String?,
+    hasNotificationPermission: Boolean,
+    onRequestNotificationPermission: () -> Unit,
+    onUpdateCurrency: (String) -> Unit,
+    onUpdateAlertThreshold: (Long) -> Unit,
+    onUpdateDailyReport: (Boolean, Long, Long) -> Unit,
+    onOpenDailyReportPreview: () -> Unit,
+    onSendTestDailyNotification: () -> Unit,
+    onWidgetPinFeedback: (String) -> Unit,
+    onSignOut: () -> Unit
+) {
+    val context = LocalContext.current
+    val settings = state.settings
+
+    var thresholdSlider by remember(settings.alertThresholdPercent) {
+        mutableFloatStateOf(settings.alertThresholdPercent.toFloat())
+    }
+    var showTimePicker by remember { mutableStateOf(false) }
+
+    if (showTimePicker) {
+        val timeState = rememberTimePickerState(
+            initialHour = settings.dailyReportHour.toInt(),
+            initialMinute = settings.dailyReportMinute.toInt(),
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = { showTimePicker = false },
+            title = { Text("Daily Report Time") },
+            text = { TimePicker(state = timeState) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onUpdateDailyReport(
+                            settings.dailyReportEnabled,
+                            timeState.hour.toLong(),
+                            timeState.minute.toLong()
+                        )
+                        showTimePicker = false
+                    },
+                    modifier = Modifier.testTag("confirm_report_time_btn")
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTimePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("settings_list"),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Text(
+                text = "Settings & Alerts",
+                style = MaterialTheme.typography.headlineLarge
+            )
+        }
+
+        // Account Card
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Person,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = settings.displayName,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        if (!userEmail.isNullOrBlank()) {
+                            Text(
+                                text = userEmail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onSignOut,
+                        modifier = Modifier.testTag("sign_out_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Logout,
+                            contentDescription = "Sign out",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Sign Out")
+                    }
+                }
+            }
+        }
+
+        // 9 PM Nightly Daily Report Settings Card
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bedtime,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column {
+                                Text(
+                                    text = "Nightly Daily Report",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text(
+                                    text = "Scheduled for ${FinanceAnalytics.formatTime12Hour(settings.dailyReportHour.toInt(), settings.dailyReportMinute.toInt())} daily",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = settings.dailyReportEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateDailyReport(
+                                    enabled,
+                                    settings.dailyReportHour,
+                                    settings.dailyReportMinute
+                                )
+                            },
+                            modifier = Modifier.testTag("toggle_daily_report_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showTimePicker = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("change_report_time_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(FinanceAnalytics.formatTime12Hour(settings.dailyReportHour.toInt(), settings.dailyReportMinute.toInt()))
+                        }
+                        FilledTonalButton(
+                            onClick = onOpenDailyReportPreview,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("preview_daily_report_btn")
+                        ) {
+                            Text("View Today")
+                        }
+                    }
+
+                    TextButton(
+                        onClick = {
+                            if (!hasNotificationPermission) {
+                                onRequestNotificationPermission()
+                            } else {
+                                onSendTestDailyNotification()
+                            }
+                        },
+                        modifier = Modifier.testTag("send_test_report_notification_btn")
+                    ) {
+                        Text(
+                            if (hasNotificationPermission) "Send Test 9 PM Push Notification"
+                            else "Allow Notifications to Test 9 PM Push"
+                        )
+                    }
+                }
+            }
+        }
+
+        // Budget Limit Warning Threshold Card
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                            Text(
+                                text = "Budget Alert Threshold",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+                        Text(
+                            text = "${thresholdSlider.roundToLong()}%",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    Text(
+                        text = "Send push alerts when any category reaches ${thresholdSlider.roundToLong()}% of its monthly limit or exceeds 100%.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Slider(
+                        value = thresholdSlider,
+                        onValueChange = { thresholdSlider = it },
+                        onValueChangeFinished = {
+                            onUpdateAlertThreshold(thresholdSlider.roundToLong().coerceIn(50L, 95L))
+                        },
+                        valueRange = 50f..95f,
+                        modifier = Modifier.testTag("alert_threshold_slider")
+                    )
+
+                    if (!hasNotificationPermission) {
+                        Button(
+                            onClick = onRequestNotificationPermission,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.testTag("settings_enable_push_btn")
+                        ) {
+                            Text("Enable Push Notifications")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Home Screen Quick-Add Widget Card
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Widgets,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = "Home Screen Quick-Add Gadget",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    Text(
+                        text = "Pin the FinPulse widget to your home screen to view today's spend and log Food, Transport, or Shopping expenses with one tap.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                    )
+                    Button(
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                val manager = AppWidgetManager.getInstance(context)
+                                val provider = ComponentName(context, FinPulseWidgetProvider::class.java)
+                                if (manager.isRequestPinAppWidgetSupported) {
+                                    manager.requestPinAppWidget(provider, null, null)
+                                    onWidgetPinFeedback("Pin widget dialog opened")
+                                } else {
+                                    onWidgetPinFeedback("Long-press your home screen -> Widgets -> FinPulse Quick Add")
+                                }
+                            } else {
+                                onWidgetPinFeedback("Long-press your home screen -> Widgets -> FinPulse Quick Add")
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.testTag("pin_widget_button")
+                    ) {
+                        Text("Add Widget to Home Screen")
+                    }
+                }
+            }
+        }
+
+        // Currency Selector
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Currency Symbol",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("$", "€", "£", "₹", "¥").forEach { sym ->
+                            FilterChip(
+                                selected = settings.currencySymbol == sym,
+                                onClick = { onUpdateCurrency(sym) },
+                                label = { Text(sym, fontWeight = FontWeight.Bold) },
+                                modifier = Modifier.testTag("currency_chip_$sym")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

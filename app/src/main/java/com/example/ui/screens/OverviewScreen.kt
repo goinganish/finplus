@@ -1,0 +1,758 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.model.BudgetCategory
+import com.example.data.model.ExpenseEntry
+import com.example.domain.BudgetHealthStatus
+import com.example.domain.CategoryBudgetSummary
+import com.example.domain.FinanceAnalytics
+import com.example.ui.FinanceDashboardState
+import com.example.ui.components.AnimatedBudgetProgressBar
+import com.example.ui.components.AnimatedCurrencyText
+import com.example.ui.components.CategoryAvatar
+import com.example.ui.theme.CoralDanger
+import com.example.ui.theme.EmeraldBright
+import com.example.ui.theme.ForestDeep
+import com.example.ui.theme.ForestMid
+import com.example.ui.theme.GoldAccent
+import com.example.ui.theme.GoldBright
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.MintGlow
+import kotlin.math.roundToInt
+
+@Composable
+fun OverviewScreen(
+    state: FinanceDashboardState,
+    hasNotificationPermission: Boolean,
+    onRequestNotificationPermission: () -> Unit,
+    onAddExpenseClick: () -> Unit,
+    onAddIncomeClick: () -> Unit,
+    onOpenDailyReport: () -> Unit,
+    onOpenBudgetPlanner: () -> Unit,
+    onEditExpense: (ExpenseEntry) -> Unit
+) {
+    val symbol = state.currencySymbol
+    val catById = state.categories.associateBy { it.id }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("overview_list"),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Greeting & 9 PM Report shortcut
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Welcome back,",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = state.settings.displayName.substringBefore(" "),
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Surface(
+                    onClick = onOpenDailyReport,
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.testTag("open_daily_report_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bedtime,
+                            contentDescription = "Open Daily Report",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Daily Report",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+            }
+        }
+
+        // Notification permission banner if not granted on Android 13+
+        if (!hasNotificationPermission) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Enable Budget & 9 PM Alerts",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = "Get warned near budget limits and receive your nightly report.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onRequestNotificationPermission,
+                            modifier = Modifier.testTag("enable_notifications_banner_btn")
+                        ) {
+                            Text("Allow")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Editorial Deep Emerald Hero Cashflow Card
+        item {
+            HeroCashflowCard(
+                monthlyIncomeCents = state.monthlyPlannedIncomeCents,
+                monthlySpentCents = state.monthlyTotalSpentCents,
+                remainingCents = state.monthlyRemainingCents,
+                todaySpentCents = state.dailyDigest.todaySpentCents,
+                dailyTargetCents = state.dailyDigest.dailyTargetCents,
+                currencySymbol = symbol
+            )
+        }
+
+        // Quick Action Row
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                QuickActionTile(
+                    icon = Icons.Rounded.Add,
+                    label = "Log Expense",
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    onClick = onAddExpenseClick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("quick_add_expense_tile")
+                )
+                QuickActionTile(
+                    icon = Icons.Rounded.TrendingUp,
+                    label = "Add Income",
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    onClick = onAddIncomeClick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("quick_add_income_tile")
+                )
+            }
+        }
+
+        // Active Budget Warning Banner (Near Limit or Exceeded)
+        item {
+            AnimatedVisibility(
+                visible = state.alertSummaries.isNotEmpty(),
+                enter = fadeIn() + expandVertically()
+            ) {
+                BudgetAlertStrip(
+                    alerts = state.alertSummaries,
+                    currencySymbol = symbol,
+                    onViewBudget = onOpenBudgetPlanner
+                )
+            }
+        }
+
+        // Prompt to add first recurring salary if income is 0
+        if (state.monthlyPlannedIncomeCents == 0L) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AccountBalanceWallet,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Start with your Income",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+                        Text(
+                            text = "Add your recurring salary or manual income so FinPulse can automatically compute your percentage category budgets and daily safe-spend limit.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = onAddIncomeClick,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.testTag("setup_income_cta")
+                        ) {
+                            Text("Set Up Income")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Top Budget Categories Health Snapshot
+        if (state.categorySummaries.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Budget Pulse",
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    TextButton(
+                        onClick = onOpenBudgetPlanner,
+                        modifier = Modifier.testTag("manage_budget_link")
+                    ) {
+                        Text("Plan %")
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        val topCats = state.categorySummaries
+                            .sortedByDescending { it.usagePercent }
+                            .take(4)
+
+                        topCats.forEach { summary ->
+                            BudgetPulseRow(summary = summary, symbol = symbol)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Recent Daily Expenses Header
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Recent Expenses",
+                    style = MaterialTheme.typography.titleLarge
+                )
+                Text(
+                    text = "${state.expenses.size} total",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        if (state.expenses.isEmpty()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(34.dp)
+                        )
+                        Text(
+                            text = "No expenses logged yet",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Tap + Expense to record your first spend. FinPulse learns your merchants automatically.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else {
+            items(state.expenses.take(15), key = { it.id }) { expense ->
+                ExpenseItemCard(
+                    expense = expense,
+                    category = catById[expense.categoryId],
+                    currencySymbol = symbol,
+                    onClick = { onEditExpense(expense) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroCashflowCard(
+    monthlyIncomeCents: Long,
+    monthlySpentCents: Long,
+    remainingCents: Long,
+    todaySpentCents: Long,
+    dailyTargetCents: Long,
+    currencySymbol: String
+) {
+    val spendRatio = if (monthlyIncomeCents > 0L) {
+        (monthlySpentCents.toFloat() / monthlyIncomeCents.toFloat()).coerceIn(0f, 1.2f)
+    } else 0f
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(28.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(ForestDeep, ForestMid, Color(0xFF0A3A2E))
+                )
+            )
+    ) {
+        // Subtle ambient radial accent circles
+        Canvas(modifier = Modifier.matchParentSize()) {
+            drawCircle(
+                color = EmeraldBright.copy(alpha = 0.14f),
+                radius = size.width * 0.42f,
+                center = Offset(size.width * 0.92f, size.height * 0.12f)
+            )
+            drawCircle(
+                color = GoldBright.copy(alpha = 0.08f),
+                radius = size.width * 0.30f,
+                center = Offset(size.width * 0.1f, size.height * 0.95f)
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "MONTHLY SAFE BALANCE",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MintGlow
+                )
+                Surface(
+                    color = Color.White.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = if (dailyTargetCents > 0L) {
+                            "Today: ${FinanceAnalytics.formatCompactCurrency(todaySpentCents, currencySymbol)} / ${FinanceAnalytics.formatCompactCurrency(dailyTargetCents, currencySymbol)}"
+                        } else {
+                            "Today: ${FinanceAnalytics.formatCurrency(todaySpentCents, currencySymbol)}"
+                        },
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            AnimatedCurrencyText(
+                amountCents = remainingCents,
+                currencySymbol = currencySymbol,
+                style = MaterialTheme.typography.displayLarge,
+                color = if (remainingCents < 0L) Color(0xFFFCA5A5) else Color.White
+            )
+
+            // Progress bar of monthly income used
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                AnimatedBudgetProgressBar(
+                    usageRatio = spendRatio,
+                    status = when {
+                        spendRatio >= 1f -> BudgetHealthStatus.EXCEEDED
+                        spendRatio >= 0.8f -> BudgetHealthStatus.NEAR_LIMIT
+                        else -> BudgetHealthStatus.HEALTHY
+                    },
+                    trackColor = Color.White.copy(alpha = 0.15f),
+                    height = 7.dp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text(
+                            text = "Monthly Income",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFA7D4C8)
+                        )
+                        AnimatedCurrencyText(
+                            amountCents = monthlyIncomeCents,
+                            currencySymbol = currencySymbol,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MintGlow
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "Spent This Month",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFA7D4C8)
+                        )
+                        AnimatedCurrencyText(
+                            amountCents = monthlySpentCents,
+                            currencySymbol = currencySymbol,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickActionTile(
+    icon: ImageVector,
+    label: String,
+    containerColor: Color,
+    contentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = containerColor,
+        tonalElevation = 2.dp,
+        shadowElevation = 1.dp,
+        modifier = modifier.height(56.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = contentColor,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall,
+                color = contentColor,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+private fun BudgetAlertStrip(
+    alerts: List<CategoryBudgetSummary>,
+    currencySymbol: String,
+    onViewBudget: () -> Unit
+) {
+    val hasExceeded = alerts.any { it.status == BudgetHealthStatus.EXCEEDED }
+    val bgColor = if (hasExceeded) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer
+    val fgColor = if (hasExceeded) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer
+
+    Surface(
+        onClick = onViewBudget,
+        shape = RoundedCornerShape(20.dp),
+        color = bgColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("budget_alert_strip")
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(fgColor.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = "Budget Alert",
+                    tint = fgColor,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (hasExceeded) "Budget Limit Exceeded" else "Approaching Budget Limit",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = fgColor,
+                    fontWeight = FontWeight.Bold
+                )
+                val first = alerts.first()
+                val moreText = if (alerts.size > 1) " +${alerts.size - 1} more" else ""
+                Text(
+                    text = "${first.category.name}: ${FinanceAnalytics.formatCurrency(first.spentCents, currencySymbol)} / ${FinanceAnalytics.formatCurrency(first.plannedLimitCents, currencySymbol)} (${first.usagePercent.roundToInt()}%)$moreText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = fgColor.copy(alpha = 0.9f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BudgetPulseRow(
+    summary: CategoryBudgetSummary,
+    symbol: String
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                CategoryAvatar(
+                    iconKey = summary.category.iconKey,
+                    colorHex = summary.category.colorHex,
+                    size = 34.dp
+                )
+                Column {
+                    Text(
+                        text = summary.category.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${summary.category.allocationPercent}% of income",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "${FinanceAnalytics.formatCurrency(summary.spentCents, symbol)} / ${FinanceAnalytics.formatCompactCurrency(summary.plannedLimitCents, symbol)}",
+                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFamily),
+                    color = when (summary.status) {
+                        BudgetHealthStatus.EXCEEDED -> CoralDanger
+                        BudgetHealthStatus.NEAR_LIMIT -> GoldAccent
+                        BudgetHealthStatus.HEALTHY -> MaterialTheme.colorScheme.onSurface
+                    }
+                )
+                Text(
+                    text = "${summary.usagePercent.roundToInt()}% used",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        AnimatedBudgetProgressBar(
+            usageRatio = summary.usagePercent / 100f,
+            status = summary.status,
+            height = 6.dp
+        )
+    }
+}
+
+@Composable
+fun ExpenseItemCard(
+    expense: ExpenseEntry,
+    category: BudgetCategory?,
+    currencySymbol: String,
+    onClick: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("expense_card_${expense.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            CategoryAvatar(
+                iconKey = category?.iconKey ?: "category",
+                colorHex = category?.colorHex ?: 0xFF14B8A6L,
+                size = 44.dp
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = expense.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${expense.categoryName} • ${FinanceAnalytics.formatShortDate(expense.dateEpochMillis)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (expense.autoCategorized) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "Auto categorized by Smart Rule",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
+            Text(
+                text = "-${FinanceAnalytics.formatCurrency(expense.amountCents, currencySymbol)}",
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
