@@ -21,11 +21,36 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_MANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDK_MANAGER" ]; then
+            yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
+          fi
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Restore debug keystore for signing
+      - name: Restore Firebase google-services.json and debug keystore
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
+          [ -f .env ] || touch .env
+
+          if [ ! -f app/google-services.json ]; then
+            if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+              if printf '%s' "$GOOGLE_SERVICES_JSON" | grep -q '"project_info"'; then
+                printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+              else
+                printf '%s' "$GOOGLE_SERVICES_JSON" | base64 -d > app/google-services.json
+              fi
+              echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON secret."
+            else
+              echo "::error::Missing app/google-services.json! Add a GitHub Actions repository secret named GOOGLE_SERVICES_JSON containing the contents of app/google-services.json from AI Studio, then re-run this workflow."
+              exit 1
+            fi
+          fi
+
           if [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
           elif [ ! -f debug.keystore ]; then
@@ -43,7 +68,7 @@ jobs:
       - name: Build Debug APK
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon
+          ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
           cp app/build/outputs/apk/debug/app-debug.apk FinPulse-debug.apk
 
       - name: Upload APK build artifact
