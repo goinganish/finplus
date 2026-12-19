@@ -37,6 +37,14 @@
           "type": "boolean",
           "description": "Whether initial default budget categories have been created."
         },
+        "autoSaveEnabled": {
+          "type": "boolean",
+          "description": "Whether a percentage of each eligible expense is automatically added to the Savings Account."
+        },
+        "autoSavePercent": {
+          "type": "integer",
+          "description": "Percentage (0-50, default 10) of each expense automatically transferred into the Savings Account."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -288,12 +296,68 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SavingsEntry": {
+      "title": "SavingsEntry",
+      "description": "Auto-saved expense transfer, manual savings deposit, or withdrawal in the user's Savings Account ledger.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Label describing the savings entry or linked expense."
+        },
+        "amountCents": {
+          "type": "integer",
+          "description": "Positive amount stored in integer cents (> 0)."
+        },
+        "entryType": {
+          "type": "string",
+          "enum": ["AUTO_EXPENSE", "MANUAL_DEPOSIT", "WITHDRAWAL"],
+          "description": "Type of savings movement."
+        },
+        "percentApplied": {
+          "type": "integer",
+          "description": "Auto-save percentage applied (0-50; 0 for manual deposits or withdrawals)."
+        },
+        "sourceExpenseId": {
+          "type": "string",
+          "description": "Optional linked ExpenseEntry document ID when entryType is AUTO_EXPENSE."
+        },
+        "dateEpochMillis": {
+          "type": "integer",
+          "description": "Transaction date in epoch milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "amountCents",
+        "entryType",
+        "percentApplied",
+        "dateEpochMillis",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserSettings" },
-      "description": "User finance profile, budget alert threshold, and 9 PM daily report settings."
+      "description": "User finance profile, budget alert threshold, auto-save rules, and 9 PM daily report settings."
     },
     "/users/{userId}/incomes/{incomeId}": {
       "schema": { "$ref": "#/entities/IncomeEntry" },
@@ -310,6 +374,10 @@
     "/users/{userId}/smart_rules/{ruleId}": {
       "schema": { "$ref": "#/entities/SmartRule" },
       "description": "User's learned and custom auto-categorization budgeting rules."
+    },
+    "/users/{userId}/savings_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/SavingsEntry" },
+      "description": "User's Savings Account ledger including automatic expense round-ups/percentages, manual deposits, and withdrawals."
     }
   }
 }

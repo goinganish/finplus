@@ -42,6 +42,8 @@ service cloud.firestore {
         data.dailyReportHour is int && data.dailyReportHour >= 0 && data.dailyReportHour <= 23 &&
         data.dailyReportMinute is int && data.dailyReportMinute >= 0 && data.dailyReportMinute <= 59 &&
         data.seededDefaults is bool &&
+        (!('autoSaveEnabled' in data) || data.autoSaveEnabled is bool) &&
+        (!('autoSavePercent' in data) || (data.autoSavePercent is int && data.autoSavePercent >= 0 && data.autoSavePercent <= 50)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -95,6 +97,18 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidSavingsEntry(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.amountCents is int && data.amountCents >= 1 && data.amountCents <= 100000000000 &&
+        data.entryType is string && data.entryType in ['AUTO_EXPENSE', 'MANUAL_DEPOSIT', 'WITHDRAWAL'] &&
+        data.percentApplied is int && data.percentApplied >= 0 && data.percentApplied <= 50 &&
+        (!('sourceExpenseId' in data) || data.sourceExpenseId == null || (data.sourceExpenseId is string && data.sourceExpenseId.size() >= 1 && data.sourceExpenseId.size() <= 128)) &&
+        data.dateEpochMillis is int && data.dateEpochMillis > 0 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     // --- Collection Match Rules ---
 
     match /users/{userId} {
@@ -111,7 +125,8 @@ service cloud.firestore {
         incoming().keys().hasOnly([
           'userId', 'displayName', 'currencySymbol', 'alertThresholdPercent',
           'dailyReportEnabled', 'dailyReportHour', 'dailyReportMinute',
-          'seededDefaults', 'createdAt', 'updatedAt'
+          'seededDefaults', 'autoSaveEnabled', 'autoSavePercent',
+          'createdAt', 'updatedAt'
         ]) &&
         isValidUserSettings(incoming(), userId);
 
@@ -124,7 +139,7 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'currencySymbol', 'alertThresholdPercent',
             'dailyReportEnabled', 'dailyReportHour', 'dailyReportMinute',
-            'seededDefaults', 'updatedAt'
+            'seededDefaults', 'autoSaveEnabled', 'autoSavePercent', 'updatedAt'
           ])
         );
 
@@ -260,6 +275,39 @@ service cloud.firestore {
           );
 
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(ruleId);
+      }
+
+      match /savings_entries/{entryId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(entryId);
+        allow list: if isOwner(userId) && isValidId(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(entryId) &&
+          incoming().keys().hasAll([
+            'userId', 'title', 'amountCents', 'entryType', 'percentApplied',
+            'dateEpochMillis', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'title', 'amountCents', 'entryType', 'percentApplied',
+            'sourceExpenseId', 'dateEpochMillis', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidSavingsEntry(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(entryId) &&
+          isValidSavingsEntry(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'amountCents', 'entryType', 'percentApplied',
+              'sourceExpenseId', 'dateEpochMillis', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(entryId);
       }
     }
   }

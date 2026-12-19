@@ -7,8 +7,11 @@ import com.example.data.model.DefaultFinanceData
 import com.example.data.model.ExpenseEntry
 import com.example.data.model.IncomeEntry
 import com.example.data.model.IncomeFrequency
+import com.example.data.model.SavingsEntry
+import com.example.data.model.SavingsEntryType
 import com.example.data.model.SmartRule
 import com.example.data.model.UserSettings
+import com.example.domain.FinanceAnalytics
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -148,6 +151,25 @@ class FinanceRepository(
         )
     }
 
+    fun observeSavingsEntries(userId: String): Flow<List<SavingsEntry>> = flow {
+        require(userId.isNotBlank()) { "User ID must not be blank" }
+        val path = "users/$userId/savings_entries"
+        emitAll(
+            userDoc(userId).collection("savings_entries")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        SavingsEntry::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.dateEpochMillis }
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, path, userId)
+                    throw error
+                }
+        )
+    }
+
     private fun handleFlowError(
         error: Throwable,
         operationType: OperationType,
@@ -187,6 +209,8 @@ class FinanceRepository(
                     "dailyReportHour" to 21L,
                     "dailyReportMinute" to 0L,
                     "seededDefaults" to true,
+                    "autoSaveEnabled" to true,
+                    "autoSavePercent" to 10L,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -258,7 +282,9 @@ class FinanceRepository(
         alertThresholdPercent: Long? = null,
         dailyReportEnabled: Boolean? = null,
         dailyReportHour: Long? = null,
-        dailyReportMinute: Long? = null
+        dailyReportMinute: Long? = null,
+        autoSaveEnabled: Boolean? = null,
+        autoSavePercent: Long? = null
     ): Result<Unit> {
         var path = "users/unauthenticated"
         return try {
@@ -285,6 +311,11 @@ class FinanceRepository(
             dailyReportMinute?.let { min ->
                 require(min in 0L..59L) { "Minute must be 0..59" }
                 updates["dailyReportMinute"] = min
+            }
+            autoSaveEnabled?.let { updates["autoSaveEnabled"] = it }
+            autoSavePercent?.let { pct ->
+                require(pct in 0L..50L) { "Auto-save percent must be 0% to 50%" }
+                updates["autoSavePercent"] = pct
             }
             ref.update(updates).await()
             Result.success(Unit)
@@ -518,8 +549,11 @@ class FinanceRepository(
         dateEpochMillis: Long,
         note: String?,
         autoCategorized: Boolean,
-        existingRules: List<SmartRule>
-    ): Result<Unit> {
+        existingRules: List<SmartRule>,
+        autoSaveEnabled: Boolean = true,
+        autoSavePercent: Long = 10L,
+        isSavingsCategory: Boolean = false
+    ): Result<Long> {
         var path = "users/unauthenticated/expenses"
         return try {
             val uid = requireUserId()
@@ -532,7 +566,18 @@ class FinanceRepository(
             require(dateEpochMillis > 0L) { "Valid date is required" }
             val cleanNote = note?.trim()?.take(240)?.takeIf { it.isNotEmpty() }
 
+            val appliedPercent = autoSavePercent.coerceIn(0L, 50L)
+            val autoSaveCents = FinanceAnalytics.computeAutoSaveCents(
+                amountCents = amountCents,
+                autoSaveEnabled = autoSaveEnabled,
+                autoSavePercent = appliedPercent,
+                isSavingsCategory = isSavingsCategory
+            )
+
             val col = userDoc(uid).collection("expenses")
+            val savingsCol = userDoc(uid).collection("savings_entries")
+            val batch = db.batch()
+
             if (id.isNullOrBlank()) {
                 val docRef = col.document()
                 path = docRef.path
@@ -548,11 +593,34 @@ class FinanceRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 if (cleanNote != null) payload["note"] = cleanNote
-                docRef.set(payload).await()
+                batch.set(docRef, payload)
+
+                if (autoSaveCents > 0L) {
+                    val autoRef = savingsCol.document("auto_${docRef.id}")
+                    batch.set(
+                        autoRef,
+                        mapOf(
+                            "userId" to uid,
+                            "title" to cleanTitle,
+                            "amountCents" to autoSaveCents,
+                            "entryType" to SavingsEntryType.AUTO_EXPENSE.name,
+                            "percentApplied" to appliedPercent,
+                            "sourceExpenseId" to docRef.id,
+                            "dateEpochMillis" to dateEpochMillis,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
             } else {
                 val docRef = col.document(id)
+                val autoRef = savingsCol.document("auto_$id")
                 path = docRef.path
-                docRef.update(
+                val autoExists = autoRef.get().await().exists()
+
+                batch.update(
+                    docRef,
                     mapOf(
                         "title" to cleanTitle,
                         "amountCents" to amountCents,
@@ -563,7 +631,42 @@ class FinanceRepository(
                         "autoCategorized" to autoCategorized,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                ).await()
+                )
+
+                if (autoSaveCents > 0L) {
+                    if (autoExists) {
+                        batch.update(
+                            autoRef,
+                            mapOf(
+                                "title" to cleanTitle,
+                                "amountCents" to autoSaveCents,
+                                "entryType" to SavingsEntryType.AUTO_EXPENSE.name,
+                                "percentApplied" to appliedPercent,
+                                "sourceExpenseId" to id,
+                                "dateEpochMillis" to dateEpochMillis,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    } else {
+                        batch.set(
+                            autoRef,
+                            mapOf(
+                                "userId" to uid,
+                                "title" to cleanTitle,
+                                "amountCents" to autoSaveCents,
+                                "entryType" to SavingsEntryType.AUTO_EXPENSE.name,
+                                "percentApplied" to appliedPercent,
+                                "sourceExpenseId" to id,
+                                "dateEpochMillis" to dateEpochMillis,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                } else if (autoExists) {
+                    batch.delete(autoRef)
+                }
+                batch.commit().await()
             }
 
             // Train smart rule automatically from this categorized expense
@@ -575,7 +678,7 @@ class FinanceRepository(
                 existingRules = existingRules
             )
 
-            Result.success(Unit)
+            Result.success(autoSaveCents)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -646,6 +749,67 @@ class FinanceRepository(
             val uid = requireUserId()
             require(expenseId.isNotBlank()) { "Expense ID required" }
             val docRef = userDoc(uid).collection("expenses").document(expenseId)
+            val autoRef = userDoc(uid).collection("savings_entries").document("auto_$expenseId")
+            path = docRef.path
+            val batch = db.batch()
+            batch.delete(docRef)
+            batch.delete(autoRef)
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Savings Account Manual Entries CRUD ---
+
+    suspend fun saveManualSavingsEntry(
+        title: String,
+        amountCents: Long,
+        entryType: SavingsEntryType,
+        dateEpochMillis: Long
+    ): Result<Unit> {
+        var path = "users/unauthenticated/savings_entries"
+        return try {
+            val uid = requireUserId()
+            require(entryType != SavingsEntryType.AUTO_EXPENSE) { "Manual entry must be deposit or withdrawal" }
+            val cleanTitle = title.trim().take(120)
+            require(cleanTitle.isNotEmpty()) { "Description is required" }
+            require(amountCents in 1L..100_000_000_000L) { "Amount must be greater than 0" }
+            require(dateEpochMillis > 0L) { "Valid date is required" }
+
+            val docRef = userDoc(uid).collection("savings_entries").document()
+            path = docRef.path
+            docRef.set(
+                mapOf(
+                    "userId" to uid,
+                    "title" to cleanTitle,
+                    "amountCents" to amountCents,
+                    "entryType" to entryType.name,
+                    "percentApplied" to 0L,
+                    "dateEpochMillis" to dateEpochMillis,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSavingsEntry(entryId: String): Result<Unit> {
+        var path = "users/unauthenticated/savings_entries/$entryId"
+        return try {
+            val uid = requireUserId()
+            require(entryId.isNotBlank()) { "Savings entry ID required" }
+            val docRef = userDoc(uid).collection("savings_entries").document(entryId)
             path = docRef.path
             docRef.delete().await()
             Result.success(Unit)

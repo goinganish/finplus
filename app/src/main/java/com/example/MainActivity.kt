@@ -31,12 +31,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -86,6 +88,7 @@ import com.example.data.SavingsWinsStore
 import com.example.data.model.BudgetCategory
 import com.example.data.model.ExpenseEntry
 import com.example.data.model.IncomeEntry
+import com.example.data.model.SavingsEntryType
 import com.example.data.model.UiState
 import com.example.domain.FinanceAnalytics
 import com.example.notifications.DailyDigestStore
@@ -96,12 +99,14 @@ import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BudgetPlannerScreen
 import com.example.ui.screens.OverviewScreen
 import com.example.ui.screens.ReportsScreen
+import com.example.ui.screens.SavingsAccountScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.sheets.AddEditCategorySheet
 import com.example.ui.sheets.AddEditExpenseSheet
 import com.example.ui.sheets.AddEditIncomeSheet
 import com.example.ui.sheets.AddSmartRuleSheet
 import com.example.ui.sheets.DailyDigestReportSheet
+import com.example.ui.sheets.OcrScanReviewSheet
 import com.example.ui.sheets.PurchaseAdvisorSheet
 import com.example.security.PrivacyPreferences
 import com.example.ui.theme.FinPulseTheme
@@ -205,6 +210,7 @@ private enum class FinPulseTab(
     val unselectedIcon: ImageVector
 ) {
     OVERVIEW(R.string.nav_overview, Icons.Rounded.Home, Icons.Outlined.Home),
+    SAVINGS(R.string.nav_savings, Icons.Rounded.Savings, Icons.Outlined.Savings),
     BUDGET(R.string.nav_budget, Icons.Rounded.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet),
     REPORTS(R.string.nav_reports, Icons.Rounded.BarChart, Icons.Outlined.BarChart),
     SETTINGS(R.string.nav_settings, Icons.Rounded.Tune, Icons.Outlined.Tune)
@@ -395,6 +401,7 @@ private fun AuthenticatedFinPulseApp(
     var showSmartRuleSheet by remember { mutableStateOf(false) }
     var showDailyReportSheet by remember { mutableStateOf(false) }
     var showPurchaseAdvisorSheet by remember { mutableStateOf(false) }
+    var showOcrSheet by remember { mutableStateOf(false) }
     var savingsWins by remember(currentUserId) {
         mutableStateOf(SavingsWinsStore.load(context, currentUserId))
     }
@@ -680,6 +687,8 @@ private fun AuthenticatedFinPulseApp(
                                                     editingIncome = null
                                                     showIncomeSheet = true
                                                 },
+                                                onOpenOcrScanner = { showOcrSheet = true },
+                                                onOpenSavingsTab = { activeTab = FinPulseTab.SAVINGS },
                                                 onOpenPurchaseAdvisor = { showPurchaseAdvisorSheet = true },
                                                 onOpenDailyReport = { showDailyReportSheet = true },
                                                 onOpenBudgetPlanner = { activeTab = FinPulseTab.BUDGET },
@@ -690,6 +699,25 @@ private fun AuthenticatedFinPulseApp(
                                                     presetExpenseTitle = null
                                                     showExpenseSheet = true
                                                 }
+                                            )
+
+                                            FinPulseTab.SAVINGS -> SavingsAccountScreen(
+                                                state = data,
+                                                onUpdateAutoSaveRule = { enabled, percent ->
+                                                    viewModel.updateSettings(
+                                                        autoSaveEnabled = enabled,
+                                                        autoSavePercent = percent
+                                                    )
+                                                },
+                                                onAddManualEntry = { title, amountCents, entryType ->
+                                                    viewModel.saveManualSavingsEntry(
+                                                        title = title,
+                                                        amountCents = amountCents,
+                                                        entryType = entryType
+                                                    )
+                                                },
+                                                onDeleteSavingsEntry = viewModel::deleteSavingsEntry,
+                                                onOpenOcrScanner = { showOcrSheet = true }
                                             )
 
                                             FinPulseTab.BUDGET -> BudgetPlannerScreen(
@@ -873,6 +901,9 @@ private fun AuthenticatedFinPulseApp(
             monthlyIncomeCents = successData.monthlyPlannedIncomeCents,
             alertThresholdPercent = successData.settings.alertThresholdPercent,
             currencySymbol = successData.currencySymbol,
+            autoSaveEnabled = successData.settings.autoSaveEnabled,
+            autoSavePercent = successData.settings.autoSavePercent,
+            onOpenOcrScan = { showOcrSheet = true },
             suggestCategory = viewModel::suggestCategoryFor,
             onSave = viewModel::saveExpense,
             onDelete = viewModel::deleteExpense,
@@ -915,12 +946,55 @@ private fun AuthenticatedFinPulseApp(
         AddEditIncomeSheet(
             editingIncome = editingIncome,
             currencySymbol = successData.currencySymbol,
+            onOpenOcrScan = { showOcrSheet = true },
             onSave = viewModel::saveIncome,
             onDelete = viewModel::deleteIncome,
             onDismiss = {
                 showIncomeSheet = false
                 editingIncome = null
             }
+        )
+    }
+
+    if (showOcrSheet && successData != null) {
+        OcrScanReviewSheet(
+            categories = successData.categories,
+            smartRules = successData.smartRules,
+            currencySymbol = successData.currencySymbol,
+            autoSaveEnabled = successData.settings.autoSaveEnabled,
+            autoSavePercent = successData.settings.autoSavePercent,
+            onSaveExpense = { title, amountCents, category, dateMillis, note, autoCat ->
+                viewModel.saveExpense(
+                    id = null,
+                    title = title,
+                    amountCents = amountCents,
+                    category = category,
+                    dateEpochMillis = dateMillis,
+                    note = note,
+                    autoCategorized = autoCat
+                )
+            },
+            onSaveIncome = { title, amountCents, recurring, frequency, dateMillis, note ->
+                viewModel.saveIncome(
+                    id = null,
+                    title = title,
+                    amountCents = amountCents,
+                    recurring = recurring,
+                    frequency = frequency,
+                    active = true,
+                    dateEpochMillis = dateMillis,
+                    note = note
+                )
+            },
+            onSaveSavingsDeposit = { title, amountCents, dateMillis ->
+                viewModel.saveManualSavingsEntry(
+                    title = title,
+                    amountCents = amountCents,
+                    entryType = SavingsEntryType.MANUAL_DEPOSIT,
+                    dateEpochMillis = dateMillis
+                )
+            },
+            onDismiss = { showOcrSheet = false }
         )
     }
 

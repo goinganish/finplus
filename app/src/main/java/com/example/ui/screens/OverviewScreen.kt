@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Savings
@@ -86,6 +87,8 @@ fun OverviewScreen(
     onRequestNotificationPermission: () -> Unit,
     onAddExpenseClick: () -> Unit,
     onAddIncomeClick: () -> Unit,
+    onOpenOcrScanner: () -> Unit,
+    onOpenSavingsTab: () -> Unit,
     onOpenPurchaseAdvisor: () -> Unit,
     onOpenDailyReport: () -> Unit,
     onOpenBudgetPlanner: () -> Unit,
@@ -200,6 +203,7 @@ fun OverviewScreen(
             HeroCashflowCard(
                 monthlyIncomeCents = state.monthlyPlannedIncomeCents,
                 monthlySpentCents = state.monthlyTotalSpentCents,
+                monthlyAutoSavedCents = state.monthlyAutoSavedCents,
                 remainingCents = state.monthlyRemainingCents,
                 safeToSpendTodayCents = state.savingsIntelligence.safeToSpendTodayCents,
                 todaySpentCents = state.dailyDigest.todaySpentCents,
@@ -207,15 +211,15 @@ fun OverviewScreen(
             )
         }
 
-        // Quick Action Row
+        // Quick Action Row (Log Expense, Scan Bill/PDF, Add Income)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 QuickActionTile(
                     icon = Icons.Rounded.Add,
-                    label = "Log Expense",
+                    label = "Expense",
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     onClick = onAddExpenseClick,
@@ -224,8 +228,18 @@ fun OverviewScreen(
                         .testTag("quick_add_expense_tile")
                 )
                 QuickActionTile(
+                    icon = Icons.Rounded.DocumentScanner,
+                    label = "Scan Doc",
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    onClick = onOpenOcrScanner,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("quick_scan_doc_tile")
+                )
+                QuickActionTile(
                     icon = Icons.Rounded.TrendingUp,
-                    label = "Add Income",
+                    label = "Income",
                     containerColor = MaterialTheme.colorScheme.surface,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     onClick = onAddIncomeClick,
@@ -233,6 +247,74 @@ fun OverviewScreen(
                         .weight(1f)
                         .testTag("quick_add_income_tile")
                 )
+            }
+        }
+
+        // Savings Account Vault Summary Strip (taps straight into Savings tab)
+        item {
+            Surface(
+                onClick = onOpenSavingsTab,
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("overview_savings_vault_strip")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Savings,
+                            contentDescription = "Savings Account",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Savings Account",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (state.settings.autoSaveEnabled) {
+                                "${state.settings.autoSavePercent}% auto-save ON • +${FinanceAnalytics.formatCompactCurrency(state.monthlyAutoSavedCents, symbol)} this month"
+                            } else {
+                                "Auto-save paused • Tap to manage rules"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = FinanceAnalytics.formatCurrency(state.savingsAccountBalanceCents, symbol),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
 
@@ -438,13 +520,14 @@ fun OverviewScreen(
 private fun HeroCashflowCard(
     monthlyIncomeCents: Long,
     monthlySpentCents: Long,
+    monthlyAutoSavedCents: Long,
     remainingCents: Long,
     safeToSpendTodayCents: Long,
     todaySpentCents: Long,
     currencySymbol: String
 ) {
     val spendRatio = if (monthlyIncomeCents > 0L) {
-        (monthlySpentCents.toFloat() / monthlyIncomeCents.toFloat()).coerceIn(0f, 1.2f)
+        ((monthlySpentCents + monthlyAutoSavedCents).toFloat() / monthlyIncomeCents.toFloat()).coerceIn(0f, 1.2f)
     } else 0f
 
     Box(
@@ -545,7 +628,11 @@ private fun HeroCashflowCard(
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = "Spent This Month",
+                            text = if (monthlyAutoSavedCents > 0L) {
+                                "Spent (+${FinanceAnalytics.formatCompactCurrency(monthlyAutoSavedCents, currencySymbol)} saved)"
+                            } else {
+                                "Spent This Month"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFFA7D4C8)
                         )
@@ -582,7 +669,7 @@ private fun QuickActionTile(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -590,14 +677,16 @@ private fun QuickActionTile(
                 imageVector = icon,
                 contentDescription = label,
                 tint = contentColor,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(18.dp)
             )
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.labelLarge,
                 color = contentColor,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

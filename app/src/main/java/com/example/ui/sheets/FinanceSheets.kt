@@ -33,7 +33,9 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -119,6 +121,9 @@ fun AddEditExpenseSheet(
     monthlyIncomeCents: Long,
     alertThresholdPercent: Long,
     currencySymbol: String,
+    autoSaveEnabled: Boolean = true,
+    autoSavePercent: Long = 10L,
+    onOpenOcrScan: (() -> Unit)? = null,
     suggestCategory: (String) -> CategorySuggestion?,
     onSave: (
         id: String?,
@@ -235,6 +240,18 @@ fun AddEditExpenseSheet(
                         Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Delete")
+                    }
+                } else if (editingExpense == null && onOpenOcrScan != null) {
+                    TextButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenOcrScan()
+                        },
+                        modifier = Modifier.testTag("expense_sheet_scan_btn")
+                    ) {
+                        Icon(Icons.Rounded.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Scan Bill")
                     }
                 }
             }
@@ -450,6 +467,59 @@ fun AddEditExpenseSheet(
                 }
             }
 
+            // Live Auto-Save Preview Banner
+            val autoSaveCents = remember(parsedCents, selectedCategory, autoSaveEnabled, autoSavePercent) {
+                if (parsedCents != null && selectedCategory != null) {
+                    FinanceAnalytics.computeAutoSaveCents(
+                        amountCents = parsedCents,
+                        autoSaveEnabled = autoSaveEnabled,
+                        autoSavePercent = autoSavePercent,
+                        isSavingsCategory = FinanceAnalytics.isSavingsCategory(selectedCategory)
+                    )
+                } else 0L
+            }
+
+            AnimatedVisibility(
+                visible = autoSaveCents > 0L && parsedCents != null,
+                enter = fadeIn() + slideInVertically { it / 4 }
+            ) {
+                parsedCents?.let { expCents ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("expense_auto_save_preview")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Savings,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Auto-Save (${autoSavePercent}%): +${FinanceAnalytics.formatCurrency(autoSaveCents, currencySymbol)} → Savings Account",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "${FinanceAnalytics.formatCurrency(expCents + autoSaveCents, currencySymbol)} reserved from Monthly Safe Balance",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.88f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Button(
                 onClick = {
                     val cents = parsedCents ?: return@Button
@@ -488,6 +558,7 @@ fun AddEditExpenseSheet(
 fun AddEditIncomeSheet(
     editingIncome: IncomeEntry?,
     currencySymbol: String,
+    onOpenOcrScan: (() -> Unit)? = null,
     onSave: (
         id: String?,
         title: String,
@@ -571,6 +642,18 @@ fun AddEditIncomeSheet(
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                     ) {
                         Text("Delete")
+                    }
+                } else if (editingIncome == null && onOpenOcrScan != null) {
+                    TextButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenOcrScan()
+                        },
+                        modifier = Modifier.testTag("income_sheet_scan_btn")
+                    ) {
+                        Icon(Icons.Rounded.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Scan Slip")
                     }
                 }
             }

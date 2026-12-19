@@ -52,6 +52,7 @@ test("Unauthenticated users cannot read or write any user finance collection", a
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("categories").get());
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("expenses").get());
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("smart_rules").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("savings_entries").get());
 
   await assertFails(
     unauthDb.collection("users").doc(ALICE_UID).collection("expenses").doc("exp_1").set({
@@ -88,13 +89,23 @@ test("Owner can create and partially update UserSettings; ghost fields and futur
     })
   );
 
-  // Partial update of alert threshold and daily report time succeeds
+  // Partial update of alert threshold, daily report time, and auto-save rule succeeds on legacy doc
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).update({
       alertThresholdPercent: 85,
       dailyReportHour: 21,
       dailyReportMinute: 30,
+      autoSaveEnabled: true,
+      autoSavePercent: 10,
       updatedAt: pastDate(1000),
+    })
+  );
+
+  // Out-of-bounds autoSavePercent (> 50) rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      autoSavePercent: 55,
+      updatedAt: pastDate(500),
     })
   );
 
@@ -400,4 +411,137 @@ test("Cross-user reads, lists, updates, and deletes are strictly denied across a
       updatedAt: created,
     })
   );
+
+  // Cross-user access to savings_entries denied
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(BOB_UID).collection("savings_entries").doc("auto_bob_exp").set({
+      userId: BOB_UID,
+      title: "Bob Lunch",
+      amountCents: 180,
+      entryType: "AUTO_EXPENSE",
+      percentApplied: 10,
+      sourceExpenseId: "bob_exp",
+      dateEpochMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    });
+  });
+
+  await assertFails(bobAsAlice.collection("savings_entries").get());
+  await assertFails(bobAsAlice.collection("savings_entries").doc("auto_bob_exp").get());
+  await assertFails(
+    bobAsAlice.collection("savings_entries").doc("auto_bob_exp").update({
+      amountCents: 999,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(bobAsAlice.collection("savings_entries").doc("auto_bob_exp").delete());
+});
+
+// --- 7. Savings Account Entries CRUD & Validation ---
+test("Owner can create, update, list, and delete savings entries with strict bounds", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = pastDate(10000);
+  const savingsRef = aliceDb.collection("users").doc(ALICE_UID).collection("savings_entries");
+
+  // Auto-save linked to an expense (10% of 100.00 -> 10.00 = 1000 cents)
+  await assertSucceeds(
+    savingsRef.doc("auto_exp_1").set({
+      userId: ALICE_UID,
+      title: "Coffee Shop",
+      amountCents: 1000,
+      entryType: "AUTO_EXPENSE",
+      percentApplied: 10,
+      sourceExpenseId: "exp_1",
+      dateEpochMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Manual deposit without sourceExpenseId
+  await assertSucceeds(
+    savingsRef.doc("manual_1").set({
+      userId: ALICE_UID,
+      title: "Emergency Top-up",
+      amountCents: 25000,
+      entryType: "MANUAL_DEPOSIT",
+      percentApplied: 0,
+      dateEpochMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Withdrawal entry
+  await assertSucceeds(
+    savingsRef.doc("withdraw_1").set({
+      userId: ALICE_UID,
+      title: "Laptop Repair",
+      amountCents: 5000,
+      entryType: "WITHDRAWAL",
+      percentApplied: 0,
+      dateEpochMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(savingsRef.get());
+
+  // Update auto-save amount when expense is edited
+  await assertSucceeds(
+    savingsRef.doc("auto_exp_1").update({
+      title: "Coffee & Pastry",
+      amountCents: 1500,
+      percentApplied: 15,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Invalid entryType rejected
+  await assertFails(
+    savingsRef.doc("bad_type").set({
+      userId: ALICE_UID,
+      title: "Bad",
+      amountCents: 1000,
+      entryType: "CRYPTO_SWAP",
+      percentApplied: 0,
+      dateEpochMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Out-of-bounds percentApplied > 50 rejected
+  await assertFails(
+    savingsRef.doc("bad_pct").set({
+      userId: ALICE_UID,
+      title: "Bad Pct",
+      amountCents: 1000,
+      entryType: "AUTO_EXPENSE",
+      percentApplied: 75,
+      sourceExpenseId: "exp_2",
+      dateEpochMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Non-positive amount rejected
+  await assertFails(
+    savingsRef.doc("bad_zero").set({
+      userId: ALICE_UID,
+      title: "Zero",
+      amountCents: 0,
+      entryType: "MANUAL_DEPOSIT",
+      percentApplied: 0,
+      dateEpochMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(savingsRef.doc("auto_exp_1").delete());
+  await assertSucceeds(savingsRef.doc("manual_1").delete());
 });

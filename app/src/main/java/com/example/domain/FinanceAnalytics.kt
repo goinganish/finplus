@@ -11,6 +11,7 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.round
 import kotlin.math.roundToInt
 
 enum class BudgetHealthStatus {
@@ -438,13 +439,26 @@ object FinanceAnalytics {
         )
     }
 
-    private fun isSavingsCategory(category: BudgetCategory): Boolean {
+    fun isSavingsCategory(category: BudgetCategory): Boolean {
         val lower = category.name.lowercase(Locale.US)
         return category.iconKey == "savings" ||
             lower.contains("saving") ||
             lower.contains("invest") ||
             lower.contains("emergency") ||
             lower.contains("reserve")
+    }
+
+    fun computeAutoSaveCents(
+        amountCents: Long,
+        autoSaveEnabled: Boolean,
+        autoSavePercent: Long,
+        isSavingsCategory: Boolean
+    ): Long {
+        if (!autoSaveEnabled || isSavingsCategory || amountCents <= 0L || autoSavePercent <= 0L) {
+            return 0L
+        }
+        val clampedPercent = autoSavePercent.coerceIn(0L, 50L)
+        return round((amountCents * clampedPercent) / 100.0).toLong().coerceAtLeast(0L)
     }
 
     fun computeSavingsIntelligence(
@@ -454,6 +468,7 @@ object FinanceAnalytics {
         summaries: List<CategoryBudgetSummary>,
         alertThresholdPercent: Long,
         currencySymbol: String,
+        monthlyAutoSavedCents: Long = 0L,
         nowMillis: Long = System.currentTimeMillis()
     ): SavingsIntelligence {
         val monthlyIncome = computeMonthlyPlannedIncomeCents(incomes, nowMillis)
@@ -483,7 +498,7 @@ object FinanceAnalytics {
         val unallocatedPercent = (100L - totalAllocPercent).coerceAtLeast(0L)
         val plannedSavingsPercent = (savingsCatPercent + unallocatedPercent).coerceIn(0L, 100L)
         val plannedSavingsTarget = ((monthlyIncome * plannedSavingsPercent) / 100.0).toLong()
-        val spendableMonthlyBudget = (monthlyIncome - plannedSavingsTarget).coerceAtLeast(0L)
+        val spendableMonthlyBudget = (monthlyIncome - plannedSavingsTarget - monthlyAutoSavedCents).coerceAtLeast(0L)
 
         // Dynamic Safe-to-Spend Today: remaining spendable budget before today divided across remaining days, minus today's spend
         val spentBeforeToday = (monthlySpendingExclSavings - todaySpending).coerceAtLeast(0L)

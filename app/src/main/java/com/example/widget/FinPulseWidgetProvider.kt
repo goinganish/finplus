@@ -14,6 +14,7 @@ import com.example.R
 import com.example.data.model.BudgetCategory
 import com.example.data.model.ExpenseEntry
 import com.example.data.model.IncomeEntry
+import com.example.data.model.SavingsEntryType
 import com.example.data.model.UserSettings
 import com.example.domain.FinanceAnalytics
 import com.example.notifications.DailyDigestStore
@@ -156,6 +157,18 @@ class FinPulseWidgetProvider : AppWidgetProvider() {
             val monthlySpent = expenses
                 .filter { it.dateEpochMillis in monthStart..monthEnd }
                 .sumOf { it.amountCents }
+
+            val monthlyAutoSaved = userDoc.collection("savings_entries").get().await().documents.sumOf { doc ->
+                val type = doc.getString("entryType")
+                val dateMillis = doc.getLong("dateEpochMillis") ?: 0L
+                val amount = doc.getLong("amountCents") ?: 0L
+                if (type == SavingsEntryType.AUTO_EXPENSE.name && dateMillis in monthStart..monthEnd) {
+                    amount
+                } else {
+                    0L
+                }
+            }
+
             val summaries = FinanceAnalytics.computeCategorySummaries(
                 categories = categories,
                 expenses = expenses,
@@ -177,6 +190,7 @@ class FinPulseWidgetProvider : AppWidgetProvider() {
                 summaries = summaries,
                 alertThresholdPercent = settings.alertThresholdPercent,
                 currencySymbol = symbol,
+                monthlyAutoSavedCents = monthlyAutoSaved,
                 nowMillis = now
             )
 
@@ -185,7 +199,7 @@ class FinPulseWidgetProvider : AppWidgetProvider() {
                 ownerUid = uid,
                 digest = digest,
                 safeToSpendTodayCents = savingsIntel.safeToSpendTodayCents,
-                monthlyBalanceCents = monthlyIncome - monthlySpent,
+                monthlyBalanceCents = monthlyIncome - monthlySpent - monthlyAutoSaved,
                 monthlySpentCents = monthlySpent,
                 monthlyIncomeCents = monthlyIncome,
                 currencySymbol = symbol,

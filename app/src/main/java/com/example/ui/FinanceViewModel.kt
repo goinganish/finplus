@@ -11,6 +11,8 @@ import com.example.data.model.BudgetCategory
 import com.example.data.model.ExpenseEntry
 import com.example.data.model.IncomeEntry
 import com.example.data.model.IncomeFrequency
+import com.example.data.model.SavingsEntry
+import com.example.data.model.SavingsEntryType
 import com.example.data.model.SmartRule
 import com.example.data.model.UiState
 import com.example.data.model.UserSettings
@@ -64,6 +66,11 @@ data class FinanceDashboardState(
     val categories: List<BudgetCategory>,
     val expenses: List<ExpenseEntry>,
     val smartRules: List<SmartRule>,
+    val savingsEntries: List<SavingsEntry>,
+    val savingsAccountBalanceCents: Long,
+    val monthlyAutoSavedCents: Long,
+    val monthlyAutoSaveCount: Int,
+    val monthlyManualSavedCents: Long,
     val monthlyPlannedIncomeCents: Long,
     val monthlyTotalSpentCents: Long,
     val totalAllocatedPercent: Long,
@@ -74,7 +81,8 @@ data class FinanceDashboardState(
     val savingsIntelligence: SavingsIntelligence
 ) {
     val currencySymbol: String get() = settings.currencySymbol.ifBlank { "$" }
-    val monthlyRemainingCents: Long get() = monthlyPlannedIncomeCents - monthlyTotalSpentCents
+    val monthlyRemainingCents: Long
+        get() = monthlyPlannedIncomeCents - monthlyTotalSpentCents - monthlyAutoSavedCents
     val alertSummaries: List<CategoryBudgetSummary>
         get() = categorySummaries.filter { it.status != BudgetHealthStatus.HEALTHY }
 }
@@ -126,15 +134,24 @@ class FinanceViewModel(
 
     val uiState: StateFlow<UiState<FinanceDashboardState>> = combine(
         coreFlow,
+        repository.observeSavingsEntries(currentUserId),
         _reportFilter,
         _clockTick
-    ) { core, filter, clockNow ->
+    ) { core, savingsEntries, filter, clockNow ->
         val now = maxOf(clockNow, System.currentTimeMillis())
         val monthlyIncome = FinanceAnalytics.computeMonthlyPlannedIncomeCents(core.incomes, now)
         val (monthStart, monthEnd) = FinanceAnalytics.currentMonthBounds(now)
         val monthlySpent = core.expenses
             .filter { it.dateEpochMillis in monthStart..monthEnd }
             .sumOf { it.amountCents }
+
+        val savingsAccountBalance = savingsEntries.sumOf { it.signedAmountCents() }
+        val monthSavingsEntries = savingsEntries.filter { it.dateEpochMillis in monthStart..monthEnd }
+        val monthlyAutoSaves = monthSavingsEntries.filter { it.entryTypeEnum() == SavingsEntryType.AUTO_EXPENSE }
+        val monthlyAutoSaved = monthlyAutoSaves.sumOf { it.amountCents }
+        val monthlyManualSaved = monthSavingsEntries
+            .filter { it.entryTypeEnum() != SavingsEntryType.AUTO_EXPENSE }
+            .sumOf { it.signedAmountCents() }
 
         val summaries = FinanceAnalytics.computeCategorySummaries(
             categories = core.categories,
@@ -169,6 +186,7 @@ class FinanceViewModel(
             summaries = summaries,
             alertThresholdPercent = core.settings.alertThresholdPercent,
             currencySymbol = core.settings.currencySymbol.ifBlank { "$" },
+            monthlyAutoSavedCents = monthlyAutoSaved,
             nowMillis = now
         )
 
@@ -179,6 +197,11 @@ class FinanceViewModel(
                 categories = core.categories,
                 expenses = core.expenses,
                 smartRules = core.smartRules,
+                savingsEntries = savingsEntries,
+                savingsAccountBalanceCents = savingsAccountBalance,
+                monthlyAutoSavedCents = monthlyAutoSaved,
+                monthlyAutoSaveCount = monthlyAutoSaves.size,
+                monthlyManualSavedCents = monthlyManualSaved,
                 monthlyPlannedIncomeCents = monthlyIncome,
                 monthlyTotalSpentCents = monthlySpent,
                 totalAllocatedPercent = core.categories.sumOf { it.allocationPercent },
@@ -443,6 +466,10 @@ class FinanceViewModel(
     ) {
         val snapshot = currentData()
         val existingRules = snapshot?.smartRules.orEmpty()
+        val autoSaveEnabled = snapshot?.settings?.autoSaveEnabled ?: true
+        val autoSavePercent = snapshot?.settings?.autoSavePercent ?: 10L
+        val symbol = snapshot?.currencySymbol ?: "$"
+        val isSavingsCat = FinanceAnalytics.isSavingsCategory(category)
         viewModelScope.launch {
             val result = repository.saveExpense(
                 id = id,
@@ -453,10 +480,13 @@ class FinanceViewModel(
                 dateEpochMillis = dateEpochMillis,
                 note = note,
                 autoCategorized = autoCategorized,
-                existingRules = existingRules
+                existingRules = existingRules,
+                autoSaveEnabled = autoSaveEnabled,
+                autoSavePercent = autoSavePercent,
+                isSavingsCategory = isSavingsCat
             )
             result.fold(
-                onSuccess = {
+                onSuccess = { autoSavedCents ->
                     evaluateBudgetAlertAfterExpense(
                         snapshot = snapshot,
                         editedExpenseId = id,
@@ -464,10 +494,15 @@ class FinanceViewModel(
                         newAmountCents = amountCents,
                         dateEpochMillis = dateEpochMillis
                     )
-                    _snackbarMessage.value = if (id == null) {
-                        "Logged ${category.name} expense • Smart rule learned"
-                    } else {
-                        "Expense updated"
+                    _snackbarMessage.value = when {
+                        id == null && autoSavedCents > 0L ->
+                            "Logged ${category.name} • +${FinanceAnalytics.formatCurrency(autoSavedCents, symbol)} auto-saved (${autoSavePercent}%)"
+                        id == null ->
+                            "Logged ${category.name} expense • Smart rule learned"
+                        autoSavedCents > 0L ->
+                            "Expense updated • Auto-save synced (${FinanceAnalytics.formatCurrency(autoSavedCents, symbol)})"
+                        else ->
+                            "Expense updated"
                     }
                 },
                 onFailure = { _snackbarMessage.value = it.localizedMessage ?: "Could not save expense" }
@@ -567,6 +602,44 @@ class FinanceViewModel(
         }
     }
 
+    // --- Savings Account Actions ---
+
+    fun saveManualSavingsEntry(
+        title: String,
+        amountCents: Long,
+        entryType: SavingsEntryType,
+        dateEpochMillis: Long = System.currentTimeMillis()
+    ) {
+        val symbol = currentData()?.currencySymbol ?: "$"
+        viewModelScope.launch {
+            repository.saveManualSavingsEntry(
+                title = title,
+                amountCents = amountCents,
+                entryType = entryType,
+                dateEpochMillis = dateEpochMillis
+            ).fold(
+                onSuccess = {
+                    val formatted = FinanceAnalytics.formatCurrency(amountCents, symbol)
+                    _snackbarMessage.value = if (entryType == SavingsEntryType.WITHDRAWAL) {
+                        "Withdrew $formatted from Savings Account"
+                    } else {
+                        "Added $formatted to Savings Account"
+                    }
+                },
+                onFailure = { _snackbarMessage.value = it.localizedMessage ?: "Could not save savings entry" }
+            )
+        }
+    }
+
+    fun deleteSavingsEntry(entryId: String) {
+        viewModelScope.launch {
+            repository.deleteSavingsEntry(entryId).fold(
+                onSuccess = { _snackbarMessage.value = "Savings entry removed" },
+                onFailure = { _snackbarMessage.value = it.localizedMessage ?: "Could not delete entry" }
+            )
+        }
+    }
+
     // --- Settings Actions ---
 
     fun updateSettings(
@@ -574,7 +647,9 @@ class FinanceViewModel(
         alertThresholdPercent: Long? = null,
         dailyReportEnabled: Boolean? = null,
         dailyReportHour: Long? = null,
-        dailyReportMinute: Long? = null
+        dailyReportMinute: Long? = null,
+        autoSaveEnabled: Boolean? = null,
+        autoSavePercent: Long? = null
     ) {
         viewModelScope.launch {
             repository.updateSettings(
@@ -582,9 +657,19 @@ class FinanceViewModel(
                 alertThresholdPercent = alertThresholdPercent,
                 dailyReportEnabled = dailyReportEnabled,
                 dailyReportHour = dailyReportHour,
-                dailyReportMinute = dailyReportMinute
+                dailyReportMinute = dailyReportMinute,
+                autoSaveEnabled = autoSaveEnabled,
+                autoSavePercent = autoSavePercent
             ).fold(
-                onSuccess = { _snackbarMessage.value = "Preferences saved" },
+                onSuccess = {
+                    _snackbarMessage.value = when {
+                        autoSaveEnabled != null && autoSavePercent == null ->
+                            if (autoSaveEnabled) "Auto-save enabled" else "Auto-save paused"
+                        autoSavePercent != null ->
+                            "Auto-save rule set to ${autoSavePercent}%"
+                        else -> "Preferences saved"
+                    }
+                },
                 onFailure = { _snackbarMessage.value = it.localizedMessage ?: "Could not update settings" }
             )
         }

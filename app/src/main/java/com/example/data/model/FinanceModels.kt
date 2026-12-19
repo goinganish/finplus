@@ -37,6 +37,8 @@ data class UserSettings(
     val dailyReportHour: Long = 21L,
     val dailyReportMinute: Long = 0L,
     val seededDefaults: Boolean = true,
+    val autoSaveEnabled: Boolean = true,
+    val autoSavePercent: Long = 10L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -112,6 +114,39 @@ data class SmartRule(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+enum class SavingsEntryType(val label: String) {
+    AUTO_EXPENSE("Auto-Save"),
+    MANUAL_DEPOSIT("Deposit"),
+    WITHDRAWAL("Withdrawal");
+
+    companion object {
+        fun safeFrom(raw: String?): SavingsEntryType =
+            entries.firstOrNull { it.name == raw } ?: MANUAL_DEPOSIT
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SavingsEntry(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val title: String = "",
+    val amountCents: Long = 0L,
+    val entryType: String = SavingsEntryType.AUTO_EXPENSE.name,
+    val percentApplied: Long = 0L,
+    val sourceExpenseId: String? = null,
+    val dateEpochMillis: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun entryTypeEnum(): SavingsEntryType = SavingsEntryType.safeFrom(entryType)
+
+    fun signedAmountCents(): Long = when (entryTypeEnum()) {
+        SavingsEntryType.WITHDRAWAL -> -amountCents
+        SavingsEntryType.AUTO_EXPENSE, SavingsEntryType.MANUAL_DEPOSIT -> amountCents
+    }
+}
 
 data class DefaultCategorySeed(
     val id: String,

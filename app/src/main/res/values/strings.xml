@@ -4,6 +4,7 @@
     <string name="widget_description">Track today\'s spending and quickly add expenses right from your home screen.</string>
     <string name="sign_in_google">Sign in with Google</string>
     <string name="nav_overview">Overview</string>
+    <string name="nav_savings">Savings</string>
     <string name="nav_budget">Budget</string>
     <string name="nav_reports">Reports</string>
     <string name="nav_settings">Settings</string>
