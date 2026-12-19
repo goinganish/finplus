@@ -79,8 +79,11 @@ import com.example.data.model.ExpenseEntry
 import com.example.data.model.IncomeEntry
 import com.example.data.model.IncomeFrequency
 import com.example.domain.BudgetHealthStatus
+import com.example.domain.CategoryBudgetSummary
 import com.example.domain.DailyDigestReport
 import com.example.domain.FinanceAnalytics
+import com.example.domain.PurchaseVerdict
+import com.example.domain.SavingsIntelligence
 import com.example.ui.components.AnimatedBudgetProgressBar
 import com.example.ui.components.CategoryAvatar
 import com.example.ui.components.CategoryIcons
@@ -93,6 +96,7 @@ import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.MintGlow
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 private fun parseAmountToCents(raw: String): Long? {
@@ -107,7 +111,13 @@ private fun parseAmountToCents(raw: String): Long? {
 fun AddEditExpenseSheet(
     editingExpense: ExpenseEntry?,
     presetCategoryId: String?,
+    initialAmountCents: Long? = null,
+    initialTitle: String? = null,
     categories: List<BudgetCategory>,
+    categorySummaries: List<CategoryBudgetSummary>,
+    savingsIntelligence: SavingsIntelligence,
+    monthlyIncomeCents: Long,
+    alertThresholdPercent: Long,
     currencySymbol: String,
     suggestCategory: (String) -> CategorySuggestion?,
     onSave: (
@@ -125,11 +135,15 @@ fun AddEditExpenseSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var amountText by remember {
         mutableStateOf(
-            if (editingExpense != null) String.format(Locale.US, "%.2f", editingExpense.amountCents / 100.0)
-            else ""
+            when {
+                editingExpense != null -> String.format(Locale.US, "%.2f", editingExpense.amountCents / 100.0)
+                initialAmountCents != null && initialAmountCents > 0L ->
+                    String.format(Locale.US, "%.2f", initialAmountCents / 100.0)
+                else -> ""
+            }
         )
     }
-    var titleText by remember { mutableStateOf(editingExpense?.title ?: "") }
+    var titleText by remember { mutableStateOf(editingExpense?.title ?: initialTitle ?: "") }
     var noteText by remember { mutableStateOf(editingExpense?.note ?: "") }
     var dateMillis by remember {
         mutableLongStateOf(editingExpense?.dateEpochMillis ?: System.currentTimeMillis())
@@ -358,6 +372,83 @@ fun AddEditExpenseSheet(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             )
+
+            // Real-time Budget & Savings Impact Preview before logging
+            val liveEvaluation = remember(parsedCents, selectedCategory, categorySummaries, savingsIntelligence) {
+                if (parsedCents != null && selectedCategory != null && monthlyIncomeCents > 0L) {
+                    FinanceAnalytics.evaluatePurchase(
+                        amountCents = parsedCents,
+                        category = selectedCategory,
+                        summaries = categorySummaries,
+                        savingsIntel = savingsIntelligence,
+                        monthlyIncomeCents = monthlyIncomeCents,
+                        alertThresholdPercent = alertThresholdPercent,
+                        currencySymbol = currencySymbol,
+                        editingExpenseId = editingExpense?.id,
+                        existingExpenseAmountCents = editingExpense?.amountCents ?: 0L,
+                        existingExpenseCategoryId = editingExpense?.categoryId
+                    )
+                } else null
+            }
+
+            AnimatedVisibility(
+                visible = liveEvaluation != null,
+                enter = fadeIn() + slideInVertically { it / 4 }
+            ) {
+                liveEvaluation?.let { eval ->
+                    val container = when (eval.verdict) {
+                        PurchaseVerdict.SMART_BUY -> MaterialTheme.colorScheme.primaryContainer
+                        PurchaseVerdict.CAUTION -> MaterialTheme.colorScheme.secondaryContainer
+                        PurchaseVerdict.RECONSIDER -> MaterialTheme.colorScheme.errorContainer
+                    }
+                    val content = when (eval.verdict) {
+                        PurchaseVerdict.SMART_BUY -> MaterialTheme.colorScheme.onPrimaryContainer
+                        PurchaseVerdict.CAUTION -> MaterialTheme.colorScheme.onSecondaryContainer
+                        PurchaseVerdict.RECONSIDER -> MaterialTheme.colorScheme.onErrorContainer
+                    }
+                    Surface(
+                        color = container,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("expense_live_impact_card")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (eval.verdict == PurchaseVerdict.SMART_BUY) {
+                                    Icons.Rounded.CheckCircle
+                                } else {
+                                    Icons.Rounded.WarningAmber
+                                },
+                                contentDescription = null,
+                                tint = content,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = eval.headline,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = content
+                                )
+                                Text(
+                                    text = if (eval.categoryLimitCents > 0L) {
+                                        "${eval.categoryName}: ${eval.categoryUsageBeforePercent.roundToInt()}% → ${eval.categoryUsageAfterPercent.roundToInt()}% • Month-end savings ${FinanceAnalytics.formatCompactCurrency(eval.projectedSavingsAfterCents, currencySymbol)}"
+                                    } else {
+                                        eval.explanation
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = content.copy(alpha = 0.9f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             Button(
                 onClick = {

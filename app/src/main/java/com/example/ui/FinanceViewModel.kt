@@ -19,6 +19,7 @@ import com.example.domain.DailyDigestReport
 import com.example.domain.FinanceAnalytics
 import com.example.domain.PeriodReport
 import com.example.domain.ReportPeriodMode
+import com.example.domain.SavingsIntelligence
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -61,7 +62,8 @@ data class FinanceDashboardState(
     val categorySummaries: List<CategoryBudgetSummary>,
     val reportFilter: ReportFilterState,
     val periodReport: PeriodReport,
-    val dailyDigest: DailyDigestReport
+    val dailyDigest: DailyDigestReport,
+    val savingsIntelligence: SavingsIntelligence
 ) {
     val currencySymbol: String get() = settings.currencySymbol.ifBlank { "$" }
     val monthlyRemainingCents: Long get() = monthlyPlannedIncomeCents - monthlyTotalSpentCents
@@ -160,6 +162,16 @@ class FinanceViewModel(
             nowMillis = now
         )
 
+        val savingsIntel = FinanceAnalytics.computeSavingsIntelligence(
+            incomes = core.incomes,
+            categories = core.categories,
+            expenses = core.expenses,
+            summaries = summaries,
+            alertThresholdPercent = core.settings.alertThresholdPercent,
+            currencySymbol = core.settings.currencySymbol.ifBlank { "$" },
+            nowMillis = now
+        )
+
         UiState.Success(
             FinanceDashboardState(
                 settings = core.settings,
@@ -173,7 +185,8 @@ class FinanceViewModel(
                 categorySummaries = summaries,
                 reportFilter = filter,
                 periodReport = report,
-                dailyDigest = digest
+                dailyDigest = digest,
+                savingsIntelligence = savingsIntel
             )
         ) as UiState<FinanceDashboardState>
     }

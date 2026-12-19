@@ -23,11 +23,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
@@ -52,11 +56,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.SavingsWinsSummary
 import com.example.data.model.BudgetCategory
 import com.example.data.model.ExpenseEntry
 import com.example.domain.BudgetHealthStatus
 import com.example.domain.CategoryBudgetSummary
 import com.example.domain.FinanceAnalytics
+import com.example.domain.SavingsIntelligence
+import com.example.domain.TipTone
 import com.example.ui.FinanceDashboardState
 import com.example.ui.components.AnimatedBudgetProgressBar
 import com.example.ui.components.AnimatedCurrencyText
@@ -74,10 +81,12 @@ import kotlin.math.roundToInt
 @Composable
 fun OverviewScreen(
     state: FinanceDashboardState,
+    savingsWins: SavingsWinsSummary,
     hasNotificationPermission: Boolean,
     onRequestNotificationPermission: () -> Unit,
     onAddExpenseClick: () -> Unit,
     onAddIncomeClick: () -> Unit,
+    onOpenPurchaseAdvisor: () -> Unit,
     onOpenDailyReport: () -> Unit,
     onOpenBudgetPlanner: () -> Unit,
     onEditExpense: (ExpenseEntry) -> Unit
@@ -192,8 +201,8 @@ fun OverviewScreen(
                 monthlyIncomeCents = state.monthlyPlannedIncomeCents,
                 monthlySpentCents = state.monthlyTotalSpentCents,
                 remainingCents = state.monthlyRemainingCents,
+                safeToSpendTodayCents = state.savingsIntelligence.safeToSpendTodayCents,
                 todaySpentCents = state.dailyDigest.todaySpentCents,
-                dailyTargetCents = state.dailyDigest.dailyTargetCents,
                 currencySymbol = symbol
             )
         }
@@ -223,6 +232,27 @@ fun OverviewScreen(
                     modifier = Modifier
                         .weight(1f)
                         .testTag("quick_add_income_tile")
+                )
+            }
+        }
+
+        // "Can I Afford This?" Pre-Purchase Smart Check Banner
+        item {
+            SmartSpendCheckBanner(
+                safeToSpendTodayCents = state.savingsIntelligence.safeToSpendTodayCents,
+                monthlySkippedSavedCents = savingsWins.monthlySavedCents,
+                currencySymbol = symbol,
+                onClick = onOpenPurchaseAdvisor
+            )
+        }
+
+        // Savings Intelligence & Smart Pace Card
+        if (state.monthlyPlannedIncomeCents > 0L) {
+            item {
+                SavingsIntelligenceCard(
+                    intel = state.savingsIntelligence,
+                    savingsWins = savingsWins,
+                    currencySymbol = symbol
                 )
             }
         }
@@ -409,8 +439,8 @@ private fun HeroCashflowCard(
     monthlyIncomeCents: Long,
     monthlySpentCents: Long,
     remainingCents: Long,
+    safeToSpendTodayCents: Long,
     todaySpentCents: Long,
-    dailyTargetCents: Long,
     currencySymbol: String
 ) {
     val spendRatio = if (monthlyIncomeCents > 0L) {
@@ -458,14 +488,17 @@ private fun HeroCashflowCard(
                     color = MintGlow
                 )
                 Surface(
-                    color = Color.White.copy(alpha = 0.12f),
+                    color = if (safeToSpendTodayCents < 0L) CoralDanger.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(
-                        text = if (dailyTargetCents > 0L) {
-                            "Today: ${FinanceAnalytics.formatCompactCurrency(todaySpentCents, currencySymbol)} / ${FinanceAnalytics.formatCompactCurrency(dailyTargetCents, currencySymbol)}"
-                        } else {
-                            "Today: ${FinanceAnalytics.formatCurrency(todaySpentCents, currencySymbol)}"
+                        text = when {
+                            monthlyIncomeCents <= 0L ->
+                                "Today: ${FinanceAnalytics.formatCompactCurrency(todaySpentCents, currencySymbol)}"
+                            safeToSpendTodayCents >= 0L ->
+                                "Safe today: ${FinanceAnalytics.formatCompactCurrency(safeToSpendTodayCents, currencySymbol)}"
+                            else ->
+                                "Over today: ${FinanceAnalytics.formatCompactCurrency(-safeToSpendTodayCents, currencySymbol)}"
                         },
                         style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
                         color = Color.White,
@@ -752,6 +785,287 @@ fun ExpenseItemCard(
                     fontWeight = FontWeight.Bold
                 ),
                 color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
+private fun SmartSpendCheckBanner(
+    safeToSpendTodayCents: Long,
+    monthlySkippedSavedCents: Long,
+    currencySymbol: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("open_purchase_advisor_btn")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Savings,
+                    contentDescription = "Can I Afford This",
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Can I Afford This?",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                Text(
+                    text = if (monthlySkippedSavedCents > 0L) {
+                        "Check before buying • Saved ${FinanceAnalytics.formatCompactCurrency(monthlySkippedSavedCents, currencySymbol)} by skipping this month"
+                    } else if (safeToSpendTodayCents > 0L) {
+                        "Test any purchase against your ${FinanceAnalytics.formatCompactCurrency(safeToSpendTodayCents, currencySymbol)} safe daily cap"
+                    } else {
+                        "Evaluate how a purchase impacts your budget & savings goal"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SavingsIntelligenceCard(
+    intel: SavingsIntelligence,
+    savingsWins: SavingsWinsSummary,
+    currencySymbol: String
+) {
+    val badgeColor = when {
+        intel.healthScore >= 85 -> MaterialTheme.colorScheme.primaryContainer
+        intel.healthScore >= 68 -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+        intel.healthScore >= 45 -> MaterialTheme.colorScheme.secondaryContainer
+        else -> MaterialTheme.colorScheme.errorContainer
+    }
+    val badgeFg = when {
+        intel.healthScore >= 68 -> MaterialTheme.colorScheme.onPrimaryContainer
+        intel.healthScore >= 45 -> MaterialTheme.colorScheme.onSecondaryContainer
+        else -> MaterialTheme.colorScheme.onErrorContainer
+    }
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("savings_intelligence_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lightbulb,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Savings & Smart Pace",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = badgeColor
+                ) {
+                    Text(
+                        text = "${intel.healthScore}/100 • ${intel.healthLabel}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = badgeFg,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SavingsMetricPill(
+                    label = "Projected Save",
+                    value = FinanceAnalytics.formatCompactCurrency(
+                        intel.projectedMonthEndSavingsCents,
+                        currencySymbol
+                    ),
+                    sub = "${intel.projectedSavingsRatePercent.roundToInt()}% of income",
+                    valueColor = if (intel.projectedMonthEndSavingsCents >= intel.plannedSavingsTargetCents) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        CoralDanger
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                SavingsMetricPill(
+                    label = "No-Spend Days",
+                    value = "${intel.noSpendDaysThisMonth}/${intel.daysElapsedInMonth}",
+                    sub = "this month",
+                    valueColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                SavingsMetricPill(
+                    label = if (savingsWins.monthlySavedCents > 0L) "Smart Saves" else "Savings Goal",
+                    value = if (savingsWins.monthlySavedCents > 0L) {
+                        FinanceAnalytics.formatCompactCurrency(savingsWins.monthlySavedCents, currencySymbol)
+                    } else {
+                        FinanceAnalytics.formatCompactCurrency(intel.plannedSavingsTargetCents, currencySymbol)
+                    },
+                    sub = if (savingsWins.monthlySavedCents > 0L) {
+                        "${savingsWins.monthlySkippedCount} skipped"
+                    } else {
+                        "${intel.daysRemainingInMonth}d left"
+                    },
+                    valueColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (intel.tips.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    intel.tips.forEach { tip ->
+                        val (tipBg, tipFg, tipIcon) = when (tip.tone) {
+                            TipTone.POSITIVE -> Triple(
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                MaterialTheme.colorScheme.onPrimaryContainer,
+                                Icons.Rounded.CheckCircle
+                            )
+                            TipTone.CAUTION -> Triple(
+                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                                MaterialTheme.colorScheme.onSecondaryContainer,
+                                Icons.Rounded.Lightbulb
+                            )
+                            TipTone.WARNING -> Triple(
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                                MaterialTheme.colorScheme.onErrorContainer,
+                                Icons.Rounded.WarningAmber
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = tipBg,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = tipIcon,
+                                    contentDescription = null,
+                                    tint = tipFg,
+                                    modifier = Modifier
+                                        .padding(top = 2.dp)
+                                        .size(16.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tip.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tipFg
+                                    )
+                                    Text(
+                                        text = tip.detail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tipFg.copy(alpha = 0.9f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavingsMetricPill(
+    label: String,
+    value: String,
+    sub: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = valueColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = sub,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

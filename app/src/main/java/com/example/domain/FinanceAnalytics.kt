@@ -79,6 +79,54 @@ data class DailyDigestReport(
     val monthlyBudgetCents: Long
 )
 
+enum class TipTone {
+    POSITIVE,
+    CAUTION,
+    WARNING
+}
+
+data class SmartSavingsTip(
+    val title: String,
+    val detail: String,
+    val tone: TipTone
+)
+
+data class SavingsIntelligence(
+    val plannedSavingsTargetCents: Long,
+    val spendableMonthlyBudgetCents: Long,
+    val safeToSpendTodayCents: Long,
+    val projectedMonthEndSpendCents: Long,
+    val projectedMonthEndSavingsCents: Long,
+    val projectedSavingsRatePercent: Float,
+    val daysElapsedInMonth: Int,
+    val daysRemainingInMonth: Int,
+    val noSpendDaysThisMonth: Int,
+    val healthScore: Int,
+    val healthLabel: String,
+    val tips: List<SmartSavingsTip>
+)
+
+enum class PurchaseVerdict {
+    SMART_BUY,
+    CAUTION,
+    RECONSIDER
+}
+
+data class PurchaseEvaluation(
+    val verdict: PurchaseVerdict,
+    val headline: String,
+    val explanation: String,
+    val categoryName: String,
+    val categoryLimitCents: Long,
+    val categorySpentBeforeCents: Long,
+    val categorySpentAfterCents: Long,
+    val categoryUsageBeforePercent: Float,
+    val categoryUsageAfterPercent: Float,
+    val daysOfSafeSpendConsumed: Float,
+    val projectedSavingsBeforeCents: Long,
+    val projectedSavingsAfterCents: Long
+)
+
 object FinanceAnalytics {
 
     fun startOfDay(millis: Long): Long {
@@ -387,6 +435,281 @@ object FinanceAnalytics {
             exceededCategories = summaries.filter { it.status == BudgetHealthStatus.EXCEEDED },
             monthlySpentCents = monthlySpent,
             monthlyBudgetCents = monthlyBudget
+        )
+    }
+
+    private fun isSavingsCategory(category: BudgetCategory): Boolean {
+        val lower = category.name.lowercase(Locale.US)
+        return category.iconKey == "savings" ||
+            lower.contains("saving") ||
+            lower.contains("invest") ||
+            lower.contains("emergency") ||
+            lower.contains("reserve")
+    }
+
+    fun computeSavingsIntelligence(
+        incomes: List<IncomeEntry>,
+        categories: List<BudgetCategory>,
+        expenses: List<ExpenseEntry>,
+        summaries: List<CategoryBudgetSummary>,
+        alertThresholdPercent: Long,
+        currencySymbol: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): SavingsIntelligence {
+        val monthlyIncome = computeMonthlyPlannedIncomeCents(incomes, nowMillis)
+        val (monthStart, monthEnd) = currentMonthBounds(nowMillis)
+        val todayStart = startOfDay(nowMillis)
+        val todayEnd = endOfDay(nowMillis)
+
+        val monthExpenses = expenses.filter { it.dateEpochMillis in monthStart..monthEnd }
+        val savingsCatIds = categories.filter { isSavingsCategory(it) }.map { it.id }.toSet()
+
+        // Non-savings spending counts against spendable budget; transfers into savings categories stay savings
+        val spendingExpenses = monthExpenses.filter { it.categoryId !in savingsCatIds }
+        val monthlySpentAll = monthExpenses.sumOf { it.amountCents }
+        val monthlySpendingExclSavings = spendingExpenses.sumOf { it.amountCents }
+        val todaySpending = spendingExpenses
+            .filter { it.dateEpochMillis in todayStart..todayEnd }
+            .sumOf { it.amountCents }
+
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val dayOfMonth = cal.get(Calendar.DAY_OF_MONTH).coerceAtLeast(1)
+        val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH).coerceAtLeast(28)
+        val daysRemainingIncludingToday = (daysInMonth - dayOfMonth + 1).coerceAtLeast(1)
+
+        // Planned savings = explicit Savings/Invest categories + any unallocated % of income
+        val savingsCatPercent = categories.filter { isSavingsCategory(it) }.sumOf { it.allocationPercent }
+        val totalAllocPercent = categories.sumOf { it.allocationPercent }
+        val unallocatedPercent = (100L - totalAllocPercent).coerceAtLeast(0L)
+        val plannedSavingsPercent = (savingsCatPercent + unallocatedPercent).coerceIn(0L, 100L)
+        val plannedSavingsTarget = ((monthlyIncome * plannedSavingsPercent) / 100.0).toLong()
+        val spendableMonthlyBudget = (monthlyIncome - plannedSavingsTarget).coerceAtLeast(0L)
+
+        // Dynamic Safe-to-Spend Today: remaining spendable budget before today divided across remaining days, minus today's spend
+        val spentBeforeToday = (monthlySpendingExclSavings - todaySpending).coerceAtLeast(0L)
+        val remainingSpendableBeforeToday = spendableMonthlyBudget - spentBeforeToday
+        val dynamicDailyAllowance = if (spendableMonthlyBudget > 0L) {
+            (remainingSpendableBeforeToday / daysRemainingIncludingToday).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        val safeToSpendToday = dynamicDailyAllowance - todaySpending
+
+        // Project month-end spend conservatively using elapsed pace
+        val dailyAvgSpend = if (dayOfMonth > 0) monthlySpendingExclSavings / dayOfMonth else 0L
+        val projectedSpend = max(monthlySpendingExclSavings, dailyAvgSpend * daysInMonth)
+        val projectedSavings = monthlyIncome - projectedSpend
+        val projectedSavingsRate = if (monthlyIncome > 0L) {
+            (projectedSavings.toFloat() / monthlyIncome.toFloat()) * 100f
+        } else 0f
+
+        // Count no-spend days so far this month (up to today)
+        val daysWithSpend = spendingExpenses.map { startOfDay(it.dateEpochMillis) }.toSet()
+        var noSpendDays = 0
+        val iterCal = Calendar.getInstance().apply {
+            timeInMillis = monthStart
+        }
+        repeat(dayOfMonth) {
+            val dStart = startOfDay(iterCal.timeInMillis)
+            if (dStart !in daysWithSpend) noSpendDays++
+            iterCal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+
+        // Compute Savings Health Score (0-100)
+        val spendSummaries = summaries.filter { it.category.id !in savingsCatIds }
+        val exceededCount = spendSummaries.count { it.status == BudgetHealthStatus.EXCEEDED }
+        val nearCount = spendSummaries.count { it.status == BudgetHealthStatus.NEAR_LIMIT }
+        val rawScore = if (monthlyIncome <= 0L) {
+            50
+        } else {
+            val savingsBonus = when {
+                projectedSavings >= plannedSavingsTarget && projectedSavingsRate >= 20f -> 45
+                projectedSavings >= plannedSavingsTarget -> 38
+                projectedSavings > 0L -> 25
+                else -> 5
+            }
+            val paceRatio = if (spendableMonthlyBudget > 0L) {
+                monthlySpendingExclSavings.toFloat() / spendableMonthlyBudget.toFloat()
+            } else 1f
+            val expectedRatio = dayOfMonth.toFloat() / daysInMonth.toFloat()
+            val paceBonus = when {
+                paceRatio <= expectedRatio -> 35
+                paceRatio <= expectedRatio + 0.12f -> 24
+                paceRatio <= 1f -> 14
+                else -> 0
+            }
+            val disciplineBonus = (20 - (exceededCount * 10) - (nearCount * 4)).coerceIn(0, 20)
+            (savingsBonus + paceBonus + disciplineBonus).coerceIn(0, 100)
+        }
+
+        val healthLabel = when {
+            monthlyIncome <= 0L -> "Add Income to Track"
+            rawScore >= 85 -> "Wealth Builder"
+            rawScore >= 68 -> "On Track"
+            rawScore >= 45 -> "Watch Pace"
+            else -> "Savings at Risk"
+        }
+
+        // Build real, actionable tips from the user's own numbers
+        val tips = mutableListOf<SmartSavingsTip>()
+
+        if (monthlyIncome <= 0L) {
+            tips += SmartSavingsTip(
+                title = "Set your monthly income first",
+                detail = "Adding your salary lets FinPulse protect your savings target and calculate a daily safe-to-spend cap.",
+                tone = TipTone.CAUTION
+            )
+        } else {
+            val hottestCategory = spendSummaries
+                .filter { it.plannedLimitCents > 0L && it.usagePercent >= alertThresholdPercent.toFloat() }
+                .maxByOrNull { it.usagePercent }
+
+            if (hottestCategory != null) {
+                val remain = hottestCategory.remainingCents
+                val detail = if (remain > 0L) {
+                    "Keep ${hottestCategory.category.name} under ${formatCompactCurrency(remain / daysRemainingIncludingToday, currencySymbol)}/day for the next $daysRemainingIncludingToday days to stay within budget."
+                } else {
+                    "Over by ${formatCurrency(-remain, currencySymbol)}. Pausing non-essential ${hottestCategory.category.name} spend protects your savings."
+                }
+                tips += SmartSavingsTip(
+                    title = "${hottestCategory.category.name} is at ${hottestCategory.usagePercent.roundToInt()}%",
+                    detail = detail,
+                    tone = if (remain <= 0L) TipTone.WARNING else TipTone.CAUTION
+                )
+            }
+
+            if (projectedSavings >= plannedSavingsTarget && plannedSavingsTarget > 0L) {
+                val surplus = projectedSavings - plannedSavingsTarget
+                tips += SmartSavingsTip(
+                    title = "Savings goal protected (${projectedSavingsRate.roundToInt()}% rate)",
+                    detail = if (surplus > 0L) {
+                        "You're pacing ${formatCurrency(surplus, currencySymbol)} ahead of your ${formatCurrency(plannedSavingsTarget, currencySymbol)} target—consider sweeping it into savings."
+                    } else {
+                        "Your spending pace keeps your ${formatCurrency(plannedSavingsTarget, currencySymbol)} monthly savings intact."
+                    },
+                    tone = TipTone.POSITIVE
+                )
+            } else if (monthlySpentAll > 0L && plannedSavingsTarget > 0L) {
+                val shortfall = (plannedSavingsTarget - projectedSavings).coerceAtLeast(0L)
+                val dailyTrim = (shortfall / daysRemainingIncludingToday).coerceAtLeast(100L)
+                tips += SmartSavingsTip(
+                    title = "Trim ${formatCompactCurrency(dailyTrim, currencySymbol)}/day to hit your goal",
+                    detail = "Current pace is ${formatCurrency(shortfall, currencySymbol)} short of your ${formatCurrency(plannedSavingsTarget, currencySymbol)} savings target.",
+                    tone = TipTone.WARNING
+                )
+            }
+
+            val topSpendCat = spendSummaries.filter { it.spentCents > 0L }.maxByOrNull { it.spentCents }
+            if (topSpendCat != null && monthlySpendingExclSavings > 0L && tips.size < 2) {
+                val share = ((topSpendCat.spentCents.toFloat() / monthlySpendingExclSavings.toFloat()) * 100f).roundToInt()
+                tips += SmartSavingsTip(
+                    title = "${topSpendCat.category.name} leads spending ($share%)",
+                    detail = "Spent ${formatCurrency(topSpendCat.spentCents, currencySymbol)} so far this month. Use 'Can I Afford?' before your next purchase.",
+                    tone = if (share >= 50) TipTone.CAUTION else TipTone.POSITIVE
+                )
+            }
+        }
+
+        return SavingsIntelligence(
+            plannedSavingsTargetCents = plannedSavingsTarget,
+            spendableMonthlyBudgetCents = spendableMonthlyBudget,
+            safeToSpendTodayCents = safeToSpendToday,
+            projectedMonthEndSpendCents = projectedSpend,
+            projectedMonthEndSavingsCents = projectedSavings,
+            projectedSavingsRatePercent = projectedSavingsRate,
+            daysElapsedInMonth = dayOfMonth,
+            daysRemainingInMonth = daysRemainingIncludingToday,
+            noSpendDaysThisMonth = noSpendDays,
+            healthScore = rawScore,
+            healthLabel = healthLabel,
+            tips = tips.take(2)
+        )
+    }
+
+    fun evaluatePurchase(
+        amountCents: Long,
+        category: BudgetCategory,
+        summaries: List<CategoryBudgetSummary>,
+        savingsIntel: SavingsIntelligence,
+        monthlyIncomeCents: Long,
+        alertThresholdPercent: Long,
+        currencySymbol: String,
+        editingExpenseId: String? = null,
+        existingExpenseAmountCents: Long = 0L,
+        existingExpenseCategoryId: String? = null
+    ): PurchaseEvaluation {
+        val summary = summaries.firstOrNull { it.category.id == category.id }
+        val limitCents = summary?.plannedLimitCents
+            ?: ((monthlyIncomeCents * category.allocationPercent) / 100.0).toLong()
+        val rawBefore = summary?.spentCents ?: 0L
+        val spentBefore = if (editingExpenseId != null && existingExpenseCategoryId == category.id) {
+            (rawBefore - existingExpenseAmountCents).coerceAtLeast(0L)
+        } else {
+            rawBefore
+        }
+        val spentAfter = spentBefore + amountCents
+        val beforePct = if (limitCents > 0L) (spentBefore.toFloat() / limitCents.toFloat()) * 100f else 0f
+        val afterPct = if (limitCents > 0L) (spentAfter.toFloat() / limitCents.toFloat()) * 100f else 100f
+
+        val netDelta = if (editingExpenseId != null) {
+            (amountCents - existingExpenseAmountCents).coerceAtLeast(0L)
+        } else {
+            amountCents
+        }
+        val dailyCap = savingsIntel.safeToSpendTodayCents.coerceAtLeast(100L)
+        val daysConsumed = amountCents.toFloat() / dailyCap.toFloat()
+        val savingsBefore = savingsIntel.projectedMonthEndSavingsCents
+        val savingsAfter = savingsBefore - netDelta
+        val hurtsSavingsGoal = savingsIntel.plannedSavingsTargetCents > 0L &&
+            savingsAfter < savingsIntel.plannedSavingsTargetCents
+
+        val verdict = when {
+            isSavingsCategory(category) -> PurchaseVerdict.SMART_BUY
+            limitCents > 0L && spentAfter > limitCents -> PurchaseVerdict.RECONSIDER
+            hurtsSavingsGoal && amountCents > savingsIntel.safeToSpendTodayCents -> PurchaseVerdict.RECONSIDER
+            limitCents > 0L && afterPct >= alertThresholdPercent.toFloat() -> PurchaseVerdict.CAUTION
+            savingsIntel.safeToSpendTodayCents > 0L && amountCents > savingsIntel.safeToSpendTodayCents -> PurchaseVerdict.CAUTION
+            else -> PurchaseVerdict.SMART_BUY
+        }
+
+        val (headline, explanation) = when (verdict) {
+            PurchaseVerdict.SMART_BUY -> {
+                if (isSavingsCategory(category)) {
+                    "Smart Savings Move" to "This contributes directly to your savings target."
+                } else {
+                    "Smart Buy — Fits Your Budget" to
+                        "Leaves ${formatCurrency((limitCents - spentAfter).coerceAtLeast(0L), currencySymbol)} in ${category.name} while keeping your monthly savings safe."
+                }
+            }
+            PurchaseVerdict.CAUTION -> {
+                "Proceed with Caution" to
+                    "Uses ${afterPct.roundToInt()}% of ${category.name} and equals ${String.format(Locale.US, "%.1f", daysConsumed)} days of your safe daily spend."
+            }
+            PurchaseVerdict.RECONSIDER -> {
+                val over = (spentAfter - limitCents).coerceAtLeast(0L)
+                if (over > 0L) {
+                    "Reconsider — Exceeds ${category.name}" to
+                        "Pushes ${category.name} over budget by ${formatCurrency(over, currencySymbol)}. Skipping saves ${formatCurrency(amountCents, currencySymbol)} toward your goal."
+                } else {
+                    "Reconsider — Cuts Into Savings" to
+                        "Drops projected savings below your ${formatCurrency(savingsIntel.plannedSavingsTargetCents, currencySymbol)} target. Wait 24 hours before buying."
+                }
+            }
+        }
+
+        return PurchaseEvaluation(
+            verdict = verdict,
+            headline = headline,
+            explanation = explanation,
+            categoryName = category.name,
+            categoryLimitCents = limitCents,
+            categorySpentBeforeCents = spentBefore,
+            categorySpentAfterCents = spentAfter,
+            categoryUsageBeforePercent = beforePct,
+            categoryUsageAfterPercent = afterPct,
+            daysOfSafeSpendConsumed = daysConsumed,
+            projectedSavingsBeforeCents = savingsBefore,
+            projectedSavingsAfterCents = savingsAfter
         )
     }
 

@@ -77,6 +77,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.signOutUser
 import com.example.data.FinanceRepository
+import com.example.data.SavingsWinsStore
 import com.example.data.model.BudgetCategory
 import com.example.data.model.ExpenseEntry
 import com.example.data.model.IncomeEntry
@@ -96,6 +97,7 @@ import com.example.ui.sheets.AddEditExpenseSheet
 import com.example.ui.sheets.AddEditIncomeSheet
 import com.example.ui.sheets.AddSmartRuleSheet
 import com.example.ui.sheets.DailyDigestReportSheet
+import com.example.ui.sheets.PurchaseAdvisorSheet
 import com.example.ui.theme.FinPulseTheme
 import com.example.update.AppUpdateManager
 import com.example.update.GitHubReleaseInfo
@@ -256,6 +258,8 @@ private fun AuthenticatedFinPulseApp(
     var showExpenseSheet by remember { mutableStateOf(false) }
     var editingExpense by remember { mutableStateOf<ExpenseEntry?>(null) }
     var presetCategoryId by remember { mutableStateOf<String?>(null) }
+    var presetExpenseAmountCents by remember { mutableStateOf<Long?>(null) }
+    var presetExpenseTitle by remember { mutableStateOf<String?>(null) }
 
     var showIncomeSheet by remember { mutableStateOf(false) }
     var editingIncome by remember { mutableStateOf<IncomeEntry?>(null) }
@@ -265,6 +269,8 @@ private fun AuthenticatedFinPulseApp(
 
     var showSmartRuleSheet by remember { mutableStateOf(false) }
     var showDailyReportSheet by remember { mutableStateOf(false) }
+    var showPurchaseAdvisorSheet by remember { mutableStateOf(false) }
+    var savingsWins by remember { mutableStateOf(SavingsWinsStore.load(context)) }
 
     var autoCheckUpdates by remember { mutableStateOf(AppUpdateManager.isAutoCheckEnabled(context)) }
     var updateCheckState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
@@ -393,6 +399,8 @@ private fun AuthenticatedFinPulseApp(
             action.openQuickAdd -> {
                 editingExpense = null
                 presetCategoryId = action.presetCategoryId
+                presetExpenseAmountCents = null
+                presetExpenseTitle = null
                 showExpenseSheet = true
             }
             action.openDailyReport -> {
@@ -445,6 +453,8 @@ private fun AuthenticatedFinPulseApp(
                                 onClick = {
                                     editingExpense = null
                                     presetCategoryId = null
+                                    presetExpenseAmountCents = null
+                                    presetExpenseTitle = null
                                     showExpenseSheet = true
                                 },
                                 icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
@@ -548,22 +558,28 @@ private fun AuthenticatedFinPulseApp(
                                         when (tab) {
                                             FinPulseTab.OVERVIEW -> OverviewScreen(
                                                 state = data,
+                                                savingsWins = savingsWins,
                                                 hasNotificationPermission = hasNotifPermission,
                                                 onRequestNotificationPermission = requestNotificationPermission,
                                                 onAddExpenseClick = {
                                                     editingExpense = null
                                                     presetCategoryId = null
+                                                    presetExpenseAmountCents = null
+                                                    presetExpenseTitle = null
                                                     showExpenseSheet = true
                                                 },
                                                 onAddIncomeClick = {
                                                     editingIncome = null
                                                     showIncomeSheet = true
                                                 },
+                                                onOpenPurchaseAdvisor = { showPurchaseAdvisorSheet = true },
                                                 onOpenDailyReport = { showDailyReportSheet = true },
                                                 onOpenBudgetPlanner = { activeTab = FinPulseTab.BUDGET },
                                                 onEditExpense = { exp ->
                                                     editingExpense = exp
                                                     presetCategoryId = null
+                                                    presetExpenseAmountCents = null
+                                                    presetExpenseTitle = null
                                                     showExpenseSheet = true
                                                 }
                                             )
@@ -705,7 +721,13 @@ private fun AuthenticatedFinPulseApp(
         AddEditExpenseSheet(
             editingExpense = editingExpense,
             presetCategoryId = presetCategoryId,
+            initialAmountCents = presetExpenseAmountCents,
+            initialTitle = presetExpenseTitle,
             categories = successData.categories,
+            categorySummaries = successData.categorySummaries,
+            savingsIntelligence = successData.savingsIntelligence,
+            monthlyIncomeCents = successData.monthlyPlannedIncomeCents,
+            alertThresholdPercent = successData.settings.alertThresholdPercent,
             currencySymbol = successData.currencySymbol,
             suggestCategory = viewModel::suggestCategoryFor,
             onSave = viewModel::saveExpense,
@@ -714,7 +736,34 @@ private fun AuthenticatedFinPulseApp(
                 showExpenseSheet = false
                 editingExpense = null
                 presetCategoryId = null
+                presetExpenseAmountCents = null
+                presetExpenseTitle = null
             }
+        )
+    }
+
+    if (showPurchaseAdvisorSheet && successData != null) {
+        PurchaseAdvisorSheet(
+            categories = successData.categories,
+            categorySummaries = successData.categorySummaries,
+            savingsIntelligence = successData.savingsIntelligence,
+            monthlyIncomeCents = successData.monthlyPlannedIncomeCents,
+            alertThresholdPercent = successData.settings.alertThresholdPercent,
+            currencySymbol = successData.currencySymbol,
+            suggestCategory = viewModel::suggestCategoryFor,
+            onSkipAndSave = { amountCents, itemTitle ->
+                savingsWins = SavingsWinsStore.recordSkippedPurchase(context, amountCents)
+                val savedLabel = FinanceAnalytics.formatCurrency(amountCents, successData.currencySymbol)
+                viewModel.showMessage("Smart save! Skipped $itemTitle and kept $savedLabel in savings.")
+            },
+            onProceedToLogExpense = { amountCents, itemTitle, categoryId ->
+                editingExpense = null
+                presetExpenseAmountCents = amountCents
+                presetExpenseTitle = itemTitle
+                presetCategoryId = categoryId
+                showExpenseSheet = true
+            },
+            onDismiss = { showPurchaseAdvisorSheet = false }
         )
     }
 
