@@ -20,12 +20,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
@@ -39,6 +43,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -56,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.domain.FinanceAnalytics
@@ -72,8 +78,14 @@ fun SettingsScreen(
     state: FinanceDashboardState,
     userEmail: String?,
     hasNotificationPermission: Boolean,
+    screenPrivacyEnabled: Boolean,
+    appLockEnabled: Boolean,
+    isDeviceSecure: Boolean,
     updateCheckState: UpdateCheckState,
     autoCheckUpdates: Boolean,
+    hasGitHubToken: Boolean,
+    onToggleScreenPrivacy: (Boolean) -> Unit,
+    onToggleAppLock: (Boolean) -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onUpdateCurrency: (String) -> Unit,
     onUpdateAlertThreshold: (Long) -> Unit,
@@ -85,6 +97,8 @@ fun SettingsScreen(
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onManualCheckForUpdate: () -> Unit,
     onDownloadUpdate: (GitHubReleaseInfo) -> Unit,
+    onOpenReleasesPage: () -> Unit,
+    onSaveGitHubToken: (String) -> Unit,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -187,6 +201,110 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Sign Out")
                     }
+                }
+            }
+        }
+
+        // Privacy & Data Security Card
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Security,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column {
+                            Text(
+                                text = "Privacy & Data Security",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "Your ledger is strictly isolated to your Google account and wiped locally on sign-out.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Screen Privacy",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Hide balances in Recent Apps and block screenshots",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = screenPrivacyEnabled,
+                            onCheckedChange = onToggleScreenPrivacy,
+                            modifier = Modifier.testTag("toggle_screen_privacy_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Require Device Lock",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = if (isDeviceSecure) {
+                                        "Require PIN, pattern, or biometrics when opening FinPulse"
+                                    } else {
+                                        "Set a screen lock in Android Settings to enable"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = appLockEnabled && isDeviceSecure,
+                            onCheckedChange = onToggleAppLock,
+                            modifier = Modifier.testTag("toggle_app_lock_switch")
+                        )
+                    }
+
+                    Text(
+                        text = "Active protections: Per-user cloud isolation • Encrypted local token • Private lock-screen notifications • Local backups disabled",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }
@@ -501,6 +619,7 @@ fun SettingsScreen(
                         is UpdateCheckState.UpToDate -> "You're up to date (v${updateCheckState.currentVersionName})."
                         is UpdateCheckState.UpdateAvailable ->
                             "New version available: ${updateCheckState.release.releaseTitle} (${updateCheckState.release.publishedAtLabel})"
+                        is UpdateCheckState.PrivateRepoRequired -> updateCheckState.message
                         is UpdateCheckState.Error -> updateCheckState.message
                     }
                     Text(
@@ -508,7 +627,7 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = when (updateCheckState) {
                             is UpdateCheckState.UpdateAvailable -> MaterialTheme.colorScheme.primary
-                            is UpdateCheckState.Error -> MaterialTheme.colorScheme.error
+                            is UpdateCheckState.PrivateRepoRequired, is UpdateCheckState.Error -> MaterialTheme.colorScheme.error
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
                     )
@@ -539,7 +658,7 @@ fun SettingsScreen(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Check for Update")
+                                Text("Check Update")
                             }
                         }
 
@@ -558,6 +677,89 @@ fun SettingsScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Download")
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = onOpenReleasesPage,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.testTag("open_releases_page_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = "Open GitHub Releases",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Releases")
+                            }
+                        }
+                    }
+
+                    // Optional private-repo GitHub token setup
+                    var showTokenEditor by remember(updateCheckState) {
+                        mutableStateOf(updateCheckState is UpdateCheckState.PrivateRepoRequired)
+                    }
+                    var tokenInput by remember { mutableStateOf("") }
+
+                    TextButton(
+                        onClick = { showTokenEditor = !showTokenEditor },
+                        modifier = Modifier.testTag("toggle_github_token_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Key,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            if (hasGitHubToken) "Private Repo Token Saved (Update / Clear)"
+                            else "Private Repo? Add Read-Only GitHub Token"
+                        )
+                    }
+
+                    if (showTokenEditor) {
+                        OutlinedTextField(
+                            value = tokenInput,
+                            onValueChange = { tokenInput = it },
+                            label = { Text("GitHub Token (Contents: Read)") },
+                            placeholder = { Text("github_pat_...") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("github_token_input")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    onSaveGitHubToken(tokenInput)
+                                    tokenInput = ""
+                                    showTokenEditor = false
+                                },
+                                enabled = tokenInput.trim().isNotEmpty(),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("save_github_token_btn")
+                            ) {
+                                Text("Save & Check")
+                            }
+                            if (hasGitHubToken) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onSaveGitHubToken("")
+                                        tokenInput = ""
+                                        showTokenEditor = false
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.testTag("clear_github_token_btn")
+                                ) {
+                                    Text("Clear")
+                                }
                             }
                         }
                     }

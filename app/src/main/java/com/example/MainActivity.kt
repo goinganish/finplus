@@ -1,9 +1,13 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -32,6 +36,7 @@ import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -98,6 +103,7 @@ import com.example.ui.sheets.AddEditIncomeSheet
 import com.example.ui.sheets.AddSmartRuleSheet
 import com.example.ui.sheets.DailyDigestReportSheet
 import com.example.ui.sheets.PurchaseAdvisorSheet
+import com.example.security.PrivacyPreferences
 import com.example.ui.theme.FinPulseTheme
 import com.example.update.AppUpdateManager
 import com.example.update.GitHubReleaseInfo
@@ -129,6 +135,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyScreenPrivacyFlag(PrivacyPreferences.isScreenPrivacyEnabled(this))
         enableEdgeToEdge()
         FinanceNotificationHelper.ensureChannels(this)
         handleIncomingIntent(intent)
@@ -138,9 +145,21 @@ class MainActivity : ComponentActivity() {
                 val pendingAction by launchAction.collectAsStateWithLifecycle()
                 FinPulseRoot(
                     launchAction = pendingAction,
-                    onConsumeLaunchAction = { _launchAction.value = null }
+                    onConsumeLaunchAction = { _launchAction.value = null },
+                    onScreenPrivacyChanged = { enabled -> applyScreenPrivacyFlag(enabled) }
                 )
             }
+        }
+    }
+
+    private fun applyScreenPrivacyFlag(enabled: Boolean) {
+        if (enabled) {
+            window.setFlags(
+                WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE
+            )
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
 
@@ -153,7 +172,8 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         val openQuickAdd = intent.getBooleanExtra(EXTRA_OPEN_QUICK_ADD, false)
-        val presetCat = intent.getStringExtra(EXTRA_PRESET_CATEGORY_ID)
+        val rawPresetCat = intent.getStringExtra(EXTRA_PRESET_CATEGORY_ID)
+        val presetCat = rawPresetCat?.takeIf { SAFE_ID_REGEX.matches(it) }
         val openDailyReport = intent.getBooleanExtra(EXTRA_OPEN_DAILY_REPORT, false)
         val openBudget = intent.getBooleanExtra(EXTRA_OPEN_BUDGET_TAB, false)
         if (openQuickAdd || openDailyReport || openBudget) {
@@ -171,6 +191,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private val SAFE_ID_REGEX = Regex("^[a-zA-Z0-9_\\-]{1,128}$")
         const val EXTRA_OPEN_QUICK_ADD = "extra_open_quick_add"
         const val EXTRA_PRESET_CATEGORY_ID = "extra_preset_category_id"
         const val EXTRA_OPEN_DAILY_REPORT = "extra_open_daily_report"
@@ -192,9 +213,50 @@ private enum class FinPulseTab(
 @Composable
 private fun FinPulseRoot(
     launchAction: LaunchAction?,
-    onConsumeLaunchAction: () -> Unit
+    onConsumeLaunchAction: () -> Unit,
+    onScreenPrivacyChanged: (Boolean) -> Unit
 ) {
+    val context = LocalContext.current
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    val keyguardManager = remember(context) {
+        context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+    }
+    val isDeviceSecure = keyguardManager?.isDeviceSecure == true
+
+    var appLockEnabled by remember { mutableStateOf(PrivacyPreferences.isAppLockEnabled(context)) }
+    var isAppUnlocked by rememberSaveable { mutableStateOf(!(appLockEnabled && isDeviceSecure)) }
+
+    val unlockLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            isAppUnlocked = true
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    val promptDeviceUnlock: () -> Unit = {
+        val intent = keyguardManager?.createConfirmDeviceCredentialIntent(
+            "Unlock FinPulse",
+            "Verify your screen lock to view your personal financial ledger."
+        )
+        if (intent != null) {
+            unlockLauncher.launch(intent)
+        } else {
+            isAppUnlocked = true
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, appLockEnabled, isDeviceSecure) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && appLockEnabled && isDeviceSecure) {
+                isAppUnlocked = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -205,17 +267,75 @@ private fun FinPulseRoot(
     }
 
     val user = currentUser
-    if (user == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
-    } else {
-        key(user.uid) {
-            AuthenticatedFinPulseApp(
-                currentUserId = user.uid,
-                userDisplayName = user.displayName,
-                userEmail = user.email,
-                launchAction = launchAction,
-                onConsumeLaunchAction = onConsumeLaunchAction
-            )
+    when {
+        user == null -> {
+            AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+        }
+        appLockEnabled && isDeviceSecure && !isAppUnlocked -> {
+            LaunchedEffect(Unit) {
+                promptDeviceUnlock()
+            }
+            AppLockScreen(onUnlockClick = promptDeviceUnlock)
+        }
+        else -> {
+            key(user.uid) {
+                AuthenticatedFinPulseApp(
+                    currentUserId = user.uid,
+                    userDisplayName = user.displayName,
+                    userEmail = user.email,
+                    launchAction = launchAction,
+                    onConsumeLaunchAction = onConsumeLaunchAction,
+                    appLockEnabled = appLockEnabled,
+                    isDeviceSecure = isDeviceSecure,
+                    onScreenPrivacyChanged = onScreenPrivacyChanged,
+                    onAppLockChanged = { enabled ->
+                        appLockEnabled = enabled
+                        PrivacyPreferences.setAppLockEnabled(context, enabled)
+                        if (!enabled) isAppUnlocked = true
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppLockScreen(onUnlockClick: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(32.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = "FinPulse locked",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "FinPulse is Locked",
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                Text(
+                    text = "Use your device PIN, pattern, or biometrics to access your private financial ledger.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onUnlockClick,
+                    modifier = Modifier.testTag("unlock_app_button")
+                ) {
+                    Text("Unlock Ledger")
+                }
+            }
         }
     }
 }
@@ -226,7 +346,11 @@ private fun AuthenticatedFinPulseApp(
     userDisplayName: String?,
     userEmail: String?,
     launchAction: LaunchAction?,
-    onConsumeLaunchAction: () -> Unit
+    onConsumeLaunchAction: () -> Unit,
+    appLockEnabled: Boolean,
+    isDeviceSecure: Boolean,
+    onScreenPrivacyChanged: (Boolean) -> Unit,
+    onAppLockChanged: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -242,6 +366,7 @@ private fun AuthenticatedFinPulseApp(
                 val databaseId = app.getString(R.string.firestore_database_id)
                 val db = FirebaseFirestore.getInstance(databaseId)
                 FinanceViewModel(
+                    appContext = app.applicationContext,
                     repository = FinanceRepository(db),
                     currentUserId = currentUserId,
                     initialDisplayName = userDisplayName
@@ -270,9 +395,13 @@ private fun AuthenticatedFinPulseApp(
     var showSmartRuleSheet by remember { mutableStateOf(false) }
     var showDailyReportSheet by remember { mutableStateOf(false) }
     var showPurchaseAdvisorSheet by remember { mutableStateOf(false) }
-    var savingsWins by remember { mutableStateOf(SavingsWinsStore.load(context)) }
+    var savingsWins by remember(currentUserId) {
+        mutableStateOf(SavingsWinsStore.load(context, currentUserId))
+    }
 
+    var screenPrivacyEnabled by remember { mutableStateOf(PrivacyPreferences.isScreenPrivacyEnabled(context)) }
     var autoCheckUpdates by remember { mutableStateOf(AppUpdateManager.isAutoCheckEnabled(context)) }
+    var hasGitHubToken by remember { mutableStateOf(AppUpdateManager.getGitHubToken(context).isNotBlank()) }
     var updateCheckState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
     var updatePromptRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
 
@@ -352,41 +481,20 @@ private fun AuthenticatedFinPulseApp(
         }
     }
 
-    // Sync local snapshot for the 9 PM BroadcastReceiver & Home Screen Quick-Add Widget
+    // Present the Nightly Daily Report modal once per evening after the configured time
     val successData = (uiState as? UiState.Success)?.data
-    LaunchedEffect(successData) {
-        if (successData != null) {
-            withContext(Dispatchers.IO) {
-                DailyDigestStore.saveSnapshot(
-                    context = context,
-                    digest = successData.dailyDigest,
-                    monthlyBalanceCents = successData.monthlyRemainingCents,
-                    monthlySpentCents = successData.monthlyTotalSpentCents,
-                    monthlyIncomeCents = successData.monthlyPlannedIncomeCents,
-                    currencySymbol = successData.currencySymbol,
-                    dailyReportEnabled = successData.settings.dailyReportEnabled,
-                    dailyReportHour = successData.settings.dailyReportHour.toInt(),
-                    dailyReportMinute = successData.settings.dailyReportMinute.toInt()
-                )
-            }
-            DailyReportScheduler.scheduleDailyReport(
-                context = context,
-                enabled = successData.settings.dailyReportEnabled,
-                hour = successData.settings.dailyReportHour.toInt(),
-                minute = successData.settings.dailyReportMinute.toInt()
-            )
-            FinPulseWidgetProvider.refreshAllWidgets(context)
-
-            // Automatically present the Daily Report once per evening at/after the configured 9 PM hour
-            if (successData.settings.dailyReportEnabled && !DailyDigestStore.hasShownInAppNightlyReportToday(context)) {
-                val nowCal = Calendar.getInstance()
-                val nowMinutes = nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE)
-                val targetMinutes = successData.settings.dailyReportHour.toInt() * 60 +
-                    successData.settings.dailyReportMinute.toInt()
-                if (nowMinutes >= targetMinutes && successData.expenses.isNotEmpty()) {
-                    DailyDigestStore.markInAppNightlyReportShownToday(context)
-                    showDailyReportSheet = true
-                }
+    LaunchedEffect(successData != null, successData?.settings?.dailyReportEnabled, successData?.settings?.dailyReportHour, successData?.settings?.dailyReportMinute) {
+        if (successData != null &&
+            successData.settings.dailyReportEnabled &&
+            !DailyDigestStore.hasShownInAppNightlyReportToday(context, currentUserId)
+        ) {
+            val nowCal = Calendar.getInstance()
+            val nowMinutes = nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE)
+            val targetMinutes = successData.settings.dailyReportHour.toInt() * 60 +
+                successData.settings.dailyReportMinute.toInt()
+            if (nowMinutes >= targetMinutes && successData.expenses.isNotEmpty()) {
+                DailyDigestStore.markInAppNightlyReportShownToday(context, currentUserId)
+                showDailyReportSheet = true
             }
         }
     }
@@ -541,7 +649,7 @@ private fun AuthenticatedFinPulseApp(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                             Button(onClick = {
-                                                signOutUser(credentialManager, scope)
+                                                signOutUser(context, credentialManager, scope)
                                             }) {
                                                 Text("Sign Out & Retry")
                                             }
@@ -626,8 +734,32 @@ private fun AuthenticatedFinPulseApp(
                                                 state = data,
                                                 userEmail = userEmail,
                                                 hasNotificationPermission = hasNotifPermission,
+                                                screenPrivacyEnabled = screenPrivacyEnabled,
+                                                appLockEnabled = appLockEnabled,
+                                                isDeviceSecure = isDeviceSecure,
                                                 updateCheckState = updateCheckState,
                                                 autoCheckUpdates = autoCheckUpdates,
+                                                hasGitHubToken = hasGitHubToken,
+                                                onToggleScreenPrivacy = { enabled ->
+                                                    screenPrivacyEnabled = enabled
+                                                    PrivacyPreferences.setScreenPrivacyEnabled(context, enabled)
+                                                    onScreenPrivacyChanged(enabled)
+                                                    viewModel.showMessage(
+                                                        if (enabled) "Screen privacy enabled — balances hidden in Recent Apps"
+                                                        else "Screen privacy disabled"
+                                                    )
+                                                },
+                                                onToggleAppLock = { enabled ->
+                                                    if (enabled && !isDeviceSecure) {
+                                                        viewModel.showMessage("Set a screen lock (PIN/fingerprint) in Android Settings first")
+                                                    } else {
+                                                        onAppLockChanged(enabled)
+                                                        viewModel.showMessage(
+                                                            if (enabled) "Device lock required whenever FinPulse opens"
+                                                            else "Device lock disabled"
+                                                        )
+                                                    }
+                                                },
                                                 onRequestNotificationPermission = requestNotificationPermission,
                                                 onUpdateCurrency = { sym ->
                                                     viewModel.updateSettings(currencySymbol = sym)
@@ -648,25 +780,7 @@ private fun AuthenticatedFinPulseApp(
                                                     viewModel.showMessage("9 PM Daily Report notification sent")
                                                 },
                                                 onWidgetPinFeedback = viewModel::showMessage,
-                                                onSyncWidgetNow = {
-                                                    scope.launch {
-                                                        withContext(Dispatchers.IO) {
-                                                            DailyDigestStore.saveSnapshot(
-                                                                context = context,
-                                                                digest = data.dailyDigest,
-                                                                monthlyBalanceCents = data.monthlyRemainingCents,
-                                                                monthlySpentCents = data.monthlyTotalSpentCents,
-                                                                monthlyIncomeCents = data.monthlyPlannedIncomeCents,
-                                                                currencySymbol = data.currencySymbol,
-                                                                dailyReportEnabled = data.settings.dailyReportEnabled,
-                                                                dailyReportHour = data.settings.dailyReportHour.toInt(),
-                                                                dailyReportMinute = data.settings.dailyReportMinute.toInt()
-                                                            )
-                                                        }
-                                                        FinPulseWidgetProvider.refreshAllWidgets(context)
-                                                        viewModel.showMessage("Home screen widget synced")
-                                                    }
-                                                },
+                                                onSyncWidgetNow = viewModel::forceSyncWidgetNow,
                                                 onToggleAutoCheckUpdates = { enabled ->
                                                     autoCheckUpdates = enabled
                                                     AppUpdateManager.setAutoCheckEnabled(context, enabled)
@@ -687,6 +801,9 @@ private fun AuthenticatedFinPulseApp(
                                                             is UpdateCheckState.UpToDate -> {
                                                                 viewModel.showMessage("FinPulse is up to date (v${result.currentVersionName})")
                                                             }
+                                                            is UpdateCheckState.PrivateRepoRequired -> {
+                                                                viewModel.showMessage("Private repo detected — make it public or add a read-only GitHub token")
+                                                            }
                                                             is UpdateCheckState.Error -> {
                                                                 viewModel.showMessage(result.message)
                                                             }
@@ -701,8 +818,35 @@ private fun AuthenticatedFinPulseApp(
                                                         else "Could not open browser for update link"
                                                     )
                                                 },
+                                                onOpenReleasesPage = {
+                                                    val opened = AppUpdateManager.openReleasesPage(context)
+                                                    if (!opened) {
+                                                        viewModel.showMessage("Could not open browser for GitHub Releases")
+                                                    }
+                                                },
+                                                onSaveGitHubToken = { newToken ->
+                                                    AppUpdateManager.saveGitHubToken(context, newToken)
+                                                    hasGitHubToken = newToken.trim().isNotBlank()
+                                                    scope.launch {
+                                                        if (hasGitHubToken) {
+                                                            updateCheckState = UpdateCheckState.Checking
+                                                            val result = AppUpdateManager.checkForUpdate(context)
+                                                            updateCheckState = result
+                                                            if (result is UpdateCheckState.UpdateAvailable) {
+                                                                updatePromptRelease = result.release
+                                                            } else if (result is UpdateCheckState.UpToDate) {
+                                                                viewModel.showMessage("Token saved • FinPulse is up to date")
+                                                            } else if (result is UpdateCheckState.Error) {
+                                                                viewModel.showMessage(result.message)
+                                                            }
+                                                        } else {
+                                                            updateCheckState = UpdateCheckState.Idle
+                                                            viewModel.showMessage("GitHub token cleared")
+                                                        }
+                                                    }
+                                                },
                                                 onSignOut = {
-                                                    signOutUser(credentialManager, scope)
+                                                    signOutUser(context, credentialManager, scope)
                                                 }
                                             )
                                         }
@@ -752,7 +896,7 @@ private fun AuthenticatedFinPulseApp(
             currencySymbol = successData.currencySymbol,
             suggestCategory = viewModel::suggestCategoryFor,
             onSkipAndSave = { amountCents, itemTitle ->
-                savingsWins = SavingsWinsStore.recordSkippedPurchase(context, amountCents)
+                savingsWins = SavingsWinsStore.recordSkippedPurchase(context, currentUserId, amountCents)
                 val savedLabel = FinanceAnalytics.formatCurrency(amountCents, successData.currencySymbol)
                 viewModel.showMessage("Smart save! Skipped $itemTitle and kept $savedLabel in savings.")
             },

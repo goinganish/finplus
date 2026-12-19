@@ -7,11 +7,25 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import android.widget.RemoteViews
 import com.example.MainActivity
 import com.example.R
+import com.example.data.model.BudgetCategory
+import com.example.data.model.ExpenseEntry
+import com.example.data.model.IncomeEntry
+import com.example.data.model.UserSettings
 import com.example.domain.FinanceAnalytics
 import com.example.notifications.DailyDigestStore
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
 
 class FinPulseWidgetProvider : AppWidgetProvider() {
 
@@ -20,8 +34,32 @@ class FinPulseWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
+        // 1. Render immediately from local cache for zero flicker
         for (widgetId in appWidgetIds) {
             updateWidget(context, appWidgetManager, widgetId)
+        }
+
+        // 2. Also sync fresh totals directly from Firestore in the background so the widget
+        // stays up to date automatically even when the user has not opened the app.
+        val uid = Firebase.auth.currentUser?.uid ?: return
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
+        val idsCopy = appWidgetIds.copyOf()
+
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                withTimeout(10_000L) {
+                    syncSnapshotFromFirestore(appContext, uid)
+                }
+                val manager = AppWidgetManager.getInstance(appContext)
+                for (id in idsCopy) {
+                    updateWidget(appContext, manager, id)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Background widget Firestore sync skipped: ${e.message}")
+            } finally {
+                pendingResult.finish()
+            }
         }
     }
 
@@ -36,6 +74,8 @@ class FinPulseWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
+        private const val TAG = "FinPulseWidget"
+
         fun refreshAllWidgets(context: Context) {
             val appContext = context.applicationContext
             val manager = AppWidgetManager.getInstance(appContext)
@@ -46,14 +86,113 @@ class FinPulseWidgetProvider : AppWidgetProvider() {
             for (id in ids) {
                 updateWidget(appContext, manager, id)
             }
+        }
 
-            // Also send an explicit APPWIDGET_UPDATE broadcast so OEM launchers (e.g., MIUI/HyperOS)
-            // invalidate any cached RemoteViews promptly.
-            val broadcast = Intent(appContext, FinPulseWidgetProvider::class.java).apply {
-                action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
+        private suspend fun syncSnapshotFromFirestore(context: Context, uid: String) {
+            val databaseId = context.getString(R.string.firestore_database_id)
+            val db = FirebaseFirestore.getInstance(databaseId)
+            val userDoc = db.collection("users").document(uid)
+
+            val settingsSnap = userDoc.get().await()
+            val settings = if (settingsSnap.exists()) {
+                UserSettings(
+                    userId = settingsSnap.getString("userId") ?: uid,
+                    displayName = settingsSnap.getString("displayName") ?: "FinPulse User",
+                    currencySymbol = settingsSnap.getString("currencySymbol") ?: "$",
+                    alertThresholdPercent = settingsSnap.getLong("alertThresholdPercent") ?: 80L,
+                    dailyReportEnabled = settingsSnap.getBoolean("dailyReportEnabled") ?: true,
+                    dailyReportHour = settingsSnap.getLong("dailyReportHour") ?: 21L,
+                    dailyReportMinute = settingsSnap.getLong("dailyReportMinute") ?: 0L,
+                    seededDefaults = settingsSnap.getBoolean("seededDefaults") ?: true
+                )
+            } else {
+                UserSettings(userId = uid)
             }
-            appContext.sendBroadcast(broadcast)
+
+            val incomes = userDoc.collection("incomes").get().await().documents.map { doc ->
+                IncomeEntry(
+                    id = doc.id,
+                    userId = doc.getString("userId") ?: uid,
+                    title = doc.getString("title") ?: "Income",
+                    amountCents = doc.getLong("amountCents") ?: 0L,
+                    recurring = doc.getBoolean("recurring") ?: false,
+                    frequency = doc.getString("frequency") ?: "ONCE",
+                    active = doc.getBoolean("active") ?: true,
+                    dateEpochMillis = doc.getLong("dateEpochMillis") ?: 0L,
+                    note = doc.getString("note")
+                )
+            }
+
+            val categories = userDoc.collection("categories").get().await().documents.map { doc ->
+                BudgetCategory(
+                    id = doc.id,
+                    userId = doc.getString("userId") ?: uid,
+                    name = doc.getString("name") ?: "Category",
+                    iconKey = doc.getString("iconKey") ?: "category",
+                    colorHex = doc.getLong("colorHex") ?: 0xFF14B8A6L,
+                    allocationPercent = doc.getLong("allocationPercent") ?: 0L,
+                    sortOrder = doc.getLong("sortOrder") ?: 0L
+                )
+            }
+
+            val expenses = userDoc.collection("expenses").get().await().documents.map { doc ->
+                ExpenseEntry(
+                    id = doc.id,
+                    userId = doc.getString("userId") ?: uid,
+                    title = doc.getString("title") ?: "Expense",
+                    amountCents = doc.getLong("amountCents") ?: 0L,
+                    categoryId = doc.getString("categoryId") ?: "",
+                    categoryName = doc.getString("categoryName") ?: "Other",
+                    dateEpochMillis = doc.getLong("dateEpochMillis") ?: 0L,
+                    note = doc.getString("note"),
+                    autoCategorized = doc.getBoolean("autoCategorized") ?: false
+                )
+            }
+
+            val now = System.currentTimeMillis()
+            val symbol = settings.currencySymbol.ifBlank { "$" }
+            val monthlyIncome = FinanceAnalytics.computeMonthlyPlannedIncomeCents(incomes, now)
+            val (monthStart, monthEnd) = FinanceAnalytics.currentMonthBounds(now)
+            val monthlySpent = expenses
+                .filter { it.dateEpochMillis in monthStart..monthEnd }
+                .sumOf { it.amountCents }
+            val summaries = FinanceAnalytics.computeCategorySummaries(
+                categories = categories,
+                expenses = expenses,
+                monthlyIncomeCents = monthlyIncome,
+                alertThresholdPercent = settings.alertThresholdPercent,
+                nowMillis = now
+            )
+            val digest = FinanceAnalytics.computeDailyDigest(
+                incomes = incomes,
+                categories = categories,
+                expenses = expenses,
+                alertThresholdPercent = settings.alertThresholdPercent,
+                nowMillis = now
+            )
+            val savingsIntel = FinanceAnalytics.computeSavingsIntelligence(
+                incomes = incomes,
+                categories = categories,
+                expenses = expenses,
+                summaries = summaries,
+                alertThresholdPercent = settings.alertThresholdPercent,
+                currencySymbol = symbol,
+                nowMillis = now
+            )
+
+            DailyDigestStore.saveSnapshot(
+                context = context,
+                ownerUid = uid,
+                digest = digest,
+                safeToSpendTodayCents = savingsIntel.safeToSpendTodayCents,
+                monthlyBalanceCents = monthlyIncome - monthlySpent,
+                monthlySpentCents = monthlySpent,
+                monthlyIncomeCents = monthlyIncome,
+                currencySymbol = symbol,
+                dailyReportEnabled = settings.dailyReportEnabled,
+                dailyReportHour = settings.dailyReportHour.toInt(),
+                dailyReportMinute = settings.dailyReportMinute.toInt()
+            )
         }
 
         private fun updateWidget(
@@ -61,43 +200,38 @@ class FinPulseWidgetProvider : AppWidgetProvider() {
             appWidgetManager: AppWidgetManager,
             widgetId: Int
         ) {
-            val snapshot = DailyDigestStore.loadSnapshot(context)
+            val currentUid = Firebase.auth.currentUser?.uid
+            val snapshot = DailyDigestStore.loadSnapshotForUser(context, currentUid)
             val views = RemoteViews(context.packageName, R.layout.widget_quick_add)
 
-            val balanceText = FinanceAnalytics.formatCurrency(
-                snapshot.monthlyBalanceCents,
-                snapshot.currencySymbol
-            )
-            val monthlySpentText = "Spent: ${
-                FinanceAnalytics.formatCurrency(
-                    snapshot.monthlySpentCents,
+            if (currentUid == null || snapshot == null) {
+                views.setTextViewText(R.id.widget_monthly_balance, "Sign in")
+                views.setTextViewText(R.id.widget_monthly_spent, "Private ledger")
+                views.setTextViewText(R.id.widget_today_status, "Tap to unlock")
+            } else {
+                val balanceText = FinanceAnalytics.formatCurrency(
+                    snapshot.monthlyBalanceCents,
                     snapshot.currencySymbol
                 )
-            }"
-            val todayStatusText = if (snapshot.dailyTargetCents > 0L) {
-                "Today: ${
-                    FinanceAnalytics.formatCompactCurrency(
-                        snapshot.todaySpentCents,
-                        snapshot.currencySymbol
-                    )
-                } / ${
-                    FinanceAnalytics.formatCompactCurrency(
-                        snapshot.dailyTargetCents,
+                val monthlySpentText = "Spent: ${
+                    FinanceAnalytics.formatCurrency(
+                        snapshot.monthlySpentCents,
                         snapshot.currencySymbol
                     )
                 }"
-            } else {
-                "Today: ${
-                    FinanceAnalytics.formatCompactCurrency(
-                        snapshot.todaySpentCents,
-                        snapshot.currencySymbol
-                    )
-                }"
-            }
+                val todayStatusText = when {
+                    snapshot.monthlyIncomeCents <= 0L ->
+                        "Today: ${FinanceAnalytics.formatCompactCurrency(snapshot.todaySpentCents, snapshot.currencySymbol)}"
+                    snapshot.safeToSpendTodayCents >= 0L ->
+                        "Safe today: ${FinanceAnalytics.formatCompactCurrency(snapshot.safeToSpendTodayCents, snapshot.currencySymbol)}"
+                    else ->
+                        "Over today: ${FinanceAnalytics.formatCompactCurrency(-snapshot.safeToSpendTodayCents, snapshot.currencySymbol)}"
+                }
 
-            views.setTextViewText(R.id.widget_monthly_balance, balanceText)
-            views.setTextViewText(R.id.widget_monthly_spent, monthlySpentText)
-            views.setTextViewText(R.id.widget_today_status, todayStatusText)
+                views.setTextViewText(R.id.widget_monthly_balance, balanceText)
+                views.setTextViewText(R.id.widget_monthly_spent, monthlySpentText)
+                views.setTextViewText(R.id.widget_today_status, todayStatusText)
+            }
 
             // Main Quick Add Expense CTA
             views.setOnClickPendingIntent(

@@ -141,18 +141,44 @@ fun onGoogleSignInClicked(
 }
 
 fun signOutUser(
+    context: Context,
     credentialManager: CredentialManager,
     scope: CoroutineScope,
     onSignOutComplete: () -> Unit = {}
 ) {
+    val appContext = context.applicationContext
     scope.launch {
         withContext(NonCancellable) {
             try {
+                // 1. Wipe all local user-scoped caches and encrypted tokens immediately
+                com.example.notifications.DailyDigestStore.clear(appContext)
+                com.example.data.SavingsWinsStore.clearAll(appContext)
+                com.example.update.AppUpdateManager.clearGitHubToken(appContext)
+                com.example.notifications.DailyReportScheduler.scheduleDailyReport(
+                    context = appContext,
+                    enabled = false
+                )
+                com.example.notifications.FinanceNotificationHelper.cancelAllNotifications(appContext)
+
+                // 2. Clear Google Credential Manager state
                 credentialManager.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {
-                Log.w("Auth", "Failed to clear credential state: ${e.message}")
+                Log.w("Auth", "Failed to clear credential state during sign-out")
             } finally {
+                // 3. Sign out of Firebase Auth
                 Firebase.auth.signOut()
+
+                // 4. Refresh home screen widgets immediately to the signed-out privacy view
+                com.example.widget.FinPulseWidgetProvider.refreshAllWidgets(appContext)
+
+                // 5. Terminate & purge local Firestore offline cache so no ledger data remains on disk
+                runCatching {
+                    val databaseId = appContext.getString(R.string.firestore_database_id)
+                    val db = com.google.firebase.firestore.FirebaseFirestore.getInstance(databaseId)
+                    db.terminate().await()
+                    db.clearPersistence().await()
+                }
+
                 onSignOutComplete()
             }
         }

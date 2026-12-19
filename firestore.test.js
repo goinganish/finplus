@@ -293,33 +293,99 @@ test("Owner can create/update/list expenses and smart rules matching Kotlin payl
 });
 
 // --- 6. Cross-User Isolation ---
-test("Cross-user reads and writes are strictly denied", async () => {
+test("Cross-user reads, lists, updates, and deletes are strictly denied across all collections", async () => {
   const created = pastDate(10000);
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
-    await db.collection("users").doc(BOB_UID).collection("expenses").doc("bob_exp").set({
+    const bobRoot = db.collection("users").doc(BOB_UID);
+    await bobRoot.set({
+      userId: BOB_UID,
+      displayName: "Bob",
+      currencySymbol: "$",
+      alertThresholdPercent: 80,
+      dailyReportEnabled: true,
+      dailyReportHour: 21,
+      dailyReportMinute: 0,
+      seededDefaults: true,
+      createdAt: created,
+      updatedAt: created,
+    });
+    await bobRoot.collection("incomes").doc("bob_inc").set({
+      userId: BOB_UID,
+      title: "Bob Salary",
+      amountCents: 500000,
+      recurring: true,
+      frequency: "MONTHLY",
+      active: true,
+      dateEpochMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    });
+    await bobRoot.collection("categories").doc("bob_cat").set({
+      userId: BOB_UID,
+      name: "Food",
+      iconKey: "restaurant",
+      colorHex: 0xfff59e0b,
+      allocationPercent: 20,
+      sortOrder: 1,
+      createdAt: created,
+      updatedAt: created,
+    });
+    await bobRoot.collection("expenses").doc("bob_exp").set({
       userId: BOB_UID,
       title: "Bob Lunch",
       amountCents: 1800,
-      categoryId: "cat_food",
-      categoryName: "Food & Dining",
+      categoryId: "bob_cat",
+      categoryName: "Food",
       dateEpochMillis: Date.now(),
       autoCategorized: false,
+      createdAt: created,
+      updatedAt: created,
+    });
+    await bobRoot.collection("smart_rules").doc("bob_rule").set({
+      userId: BOB_UID,
+      keyword: "lunch",
+      categoryId: "bob_cat",
+      categoryName: "Food",
+      autoLearned: true,
+      matchCount: 1,
+      enabled: true,
       createdAt: created,
       updatedAt: created,
     });
   });
 
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  await assertFails(aliceDb.collection("users").doc(BOB_UID).get());
-  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("expenses").get());
-  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("expenses").doc("bob_exp").get());
+  const bobAsAlice = aliceDb.collection("users").doc(BOB_UID);
+
+  // Cross-user reads and lists denied on every collection
+  await assertFails(bobAsAlice.get());
+  await assertFails(bobAsAlice.collection("incomes").get());
+  await assertFails(bobAsAlice.collection("incomes").doc("bob_inc").get());
+  await assertFails(bobAsAlice.collection("categories").get());
+  await assertFails(bobAsAlice.collection("categories").doc("bob_cat").get());
+  await assertFails(bobAsAlice.collection("expenses").get());
+  await assertFails(bobAsAlice.collection("expenses").doc("bob_exp").get());
+  await assertFails(bobAsAlice.collection("smart_rules").get());
+  await assertFails(bobAsAlice.collection("smart_rules").doc("bob_rule").get());
+
+  // Cross-user updates and deletes denied on every collection
+  await assertFails(bobAsAlice.update({ displayName: "Hijacked", updatedAt: pastDate(500) }));
+  await assertFails(bobAsAlice.delete());
+  await assertFails(bobAsAlice.collection("incomes").doc("bob_inc").delete());
+  await assertFails(bobAsAlice.collection("categories").doc("bob_cat").delete());
   await assertFails(
-    aliceDb.collection("users").doc(BOB_UID).collection("expenses").doc("bob_exp").update({
+    bobAsAlice.collection("expenses").doc("bob_exp").update({
       title: "Hijacked",
       updatedAt: pastDate(500),
     })
   );
+  await assertFails(bobAsAlice.collection("expenses").doc("bob_exp").delete());
+  await assertFails(bobAsAlice.collection("smart_rules").doc("bob_rule").delete());
+
+  // Unknown subcollection falls through to default-deny
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).collection("secrets").get());
+
   // Spoofing userId inside own subcollection rejected
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).collection("expenses").doc("spoof").set({

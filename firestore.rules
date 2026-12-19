@@ -131,10 +131,11 @@ service cloud.firestore {
       allow delete: if isOwner(userId) && isValidId(userId);
 
       match /incomes/{incomeId} {
-        allow get: if isOwner(userId) && isValidId(incomeId);
-        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(incomeId);
+        allow list: if isOwner(userId) && isValidId(userId);
 
         allow create: if isOwner(userId) &&
+          isValidId(userId) &&
           isValidId(incomeId) &&
           incoming().keys().hasAll([
             'userId', 'title', 'amountCents', 'recurring', 'frequency',
@@ -147,6 +148,7 @@ service cloud.firestore {
           isValidIncomeEntry(incoming(), userId);
 
         allow update: if isOwner(userId) &&
+          isValidId(userId) &&
           isValidId(incomeId) &&
           isValidIncomeEntry(incoming(), userId) &&
           incoming().userId == existing().userId &&
@@ -158,14 +160,15 @@ service cloud.firestore {
             ])
           );
 
-        allow delete: if isOwner(userId) && isValidId(incomeId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(incomeId);
       }
 
       match /categories/{categoryId} {
-        allow get: if isOwner(userId) && isValidId(categoryId);
-        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(categoryId);
+        allow list: if isOwner(userId) && isValidId(userId);
 
         allow create: if isOwner(userId) &&
+          isValidId(userId) &&
           isValidId(categoryId) &&
           incoming().keys().hasAll([
             'userId', 'name', 'iconKey', 'colorHex', 'allocationPercent',
@@ -178,6 +181,7 @@ service cloud.firestore {
           isValidBudgetCategory(incoming(), userId);
 
         allow update: if isOwner(userId) &&
+          isValidId(userId) &&
           isValidId(categoryId) &&
           isValidBudgetCategory(incoming(), userId) &&
           incoming().userId == existing().userId &&
@@ -189,14 +193,15 @@ service cloud.firestore {
             ])
           );
 
-        allow delete: if isOwner(userId) && isValidId(categoryId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(categoryId);
       }
 
       match /expenses/{expenseId} {
-        allow get: if isOwner(userId) && isValidId(expenseId);
-        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(expenseId);
+        allow list: if isOwner(userId) && isValidId(userId);
 
         allow create: if isOwner(userId) &&
+          isValidId(userId) &&
           isValidId(expenseId) &&
           incoming().keys().hasAll([
             'userId', 'title', 'amountCents', 'categoryId', 'categoryName',
@@ -209,6 +214,7 @@ service cloud.firestore {
           isValidExpenseEntry(incoming(), userId);
 
         allow update: if isOwner(userId) &&
+          isValidId(userId) &&
           isValidId(expenseId) &&
           isValidExpenseEntry(incoming(), userId) &&
           incoming().userId == existing().userId &&
@@ -220,14 +226,15 @@ service cloud.firestore {
             ])
           );
 
-        allow delete: if isOwner(userId) && isValidId(expenseId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(expenseId);
       }
 
       match /smart_rules/{ruleId} {
-        allow get: if isOwner(userId) && isValidId(ruleId);
-        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(ruleId);
+        allow list: if isOwner(userId) && isValidId(userId);
 
         allow create: if isOwner(userId) &&
+          isValidId(userId) &&
           isValidId(ruleId) &&
           incoming().keys().hasAll([
             'userId', 'keyword', 'categoryId', 'categoryName',
@@ -240,6 +247,7 @@ service cloud.firestore {
           isValidSmartRule(incoming(), userId);
 
         allow update: if isOwner(userId) &&
+          isValidId(userId) &&
           isValidId(ruleId) &&
           isValidSmartRule(incoming(), userId) &&
           incoming().userId == existing().userId &&
@@ -251,7 +259,7 @@ service cloud.firestore {
             ])
           );
 
-        allow delete: if isOwner(userId) && isValidId(ruleId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(ruleId);
       }
     }
   }

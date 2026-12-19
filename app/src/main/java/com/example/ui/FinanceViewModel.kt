@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -20,8 +21,12 @@ import com.example.domain.FinanceAnalytics
 import com.example.domain.PeriodReport
 import com.example.domain.ReportPeriodMode
 import com.example.domain.SavingsIntelligence
+import com.example.notifications.DailyDigestStore
+import com.example.notifications.DailyReportScheduler
+import com.example.widget.FinPulseWidgetProvider
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -31,8 +36,11 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class ReportFilterState(
     val mode: ReportPeriodMode = ReportPeriodMode.WEEKLY,
@@ -72,6 +80,7 @@ data class FinanceDashboardState(
 }
 
 class FinanceViewModel(
+    private val appContext: Context,
     private val repository: FinanceRepository,
     private val currentUserId: String,
     private val initialDisplayName: String?
@@ -87,15 +96,6 @@ class FinanceViewModel(
 
     private val _budgetAlerts = MutableSharedFlow<BudgetAlertPayload>(extraBufferCapacity = 4)
     val budgetAlerts: SharedFlow<BudgetAlertPayload> = _budgetAlerts.asSharedFlow()
-
-    init {
-        viewModelScope.launch {
-            val result = repository.ensureUserInitialized(initialDisplayName)
-            result.onFailure { error ->
-                Log.w(TAG, "Initialization warning: ${error.message}")
-            }
-        }
-    }
 
     private data class CoreStreams(
         val settings: UserSettings,
@@ -204,6 +204,64 @@ class FinanceViewModel(
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
             initialValue = UiState.Loading
         )
+
+    init {
+        viewModelScope.launch {
+            val result = repository.ensureUserInitialized(initialDisplayName)
+            result.onFailure { error ->
+                Log.w(TAG, "Initialization warning: ${error.message}")
+            }
+        }
+
+        // Uncancellable widget & nightly digest synchronizer: uses conflate() instead of
+        // Compose LaunchedEffect so rapid Firestore emissions or pressing Home immediately
+        // after saving an expense/currency change NEVER cancels the widget update.
+        viewModelScope.launch {
+            uiState
+                .filterIsInstance<UiState.Success<FinanceDashboardState>>()
+                .conflate()
+                .collect { success ->
+                    persistAndRefreshWidget(success.data)
+                }
+        }
+    }
+
+    private suspend fun persistAndRefreshWidget(data: FinanceDashboardState) {
+        withContext(Dispatchers.IO) {
+            DailyDigestStore.saveSnapshot(
+                context = appContext,
+                ownerUid = currentUserId,
+                digest = data.dailyDigest,
+                safeToSpendTodayCents = data.savingsIntelligence.safeToSpendTodayCents,
+                monthlyBalanceCents = data.monthlyRemainingCents,
+                monthlySpentCents = data.monthlyTotalSpentCents,
+                monthlyIncomeCents = data.monthlyPlannedIncomeCents,
+                currencySymbol = data.currencySymbol,
+                dailyReportEnabled = data.settings.dailyReportEnabled,
+                dailyReportHour = data.settings.dailyReportHour.toInt(),
+                dailyReportMinute = data.settings.dailyReportMinute.toInt()
+            )
+            DailyReportScheduler.scheduleDailyReport(
+                context = appContext,
+                enabled = data.settings.dailyReportEnabled,
+                hour = data.settings.dailyReportHour.toInt(),
+                minute = data.settings.dailyReportMinute.toInt()
+            )
+            FinPulseWidgetProvider.refreshAllWidgets(appContext)
+        }
+    }
+
+    fun forceSyncWidgetNow() {
+        val data = currentData()
+        viewModelScope.launch {
+            if (data != null) {
+                persistAndRefreshWidget(data)
+            } else {
+                FinPulseWidgetProvider.refreshAllWidgets(appContext)
+            }
+            _snackbarMessage.value = "Home screen widget synced"
+        }
+    }
 
     private fun currentData(): FinanceDashboardState? =
         (uiState.value as? UiState.Success)?.data
