@@ -8,6 +8,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -100,6 +101,45 @@ object FinanceAnalytics {
             set(Calendar.MILLISECOND, 999)
         }
         return cal.timeInMillis
+    }
+
+    /**
+     * Converts a Material 3 DatePicker UTC midnight timestamp into local timezone noon
+     * for the exact same calendar year/month/day so expenses never shift across day boundaries.
+     */
+    fun utcPickerMillisToLocalNoon(utcMillis: Long): Long {
+        val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            timeInMillis = utcMillis
+        }
+        val localCal = Calendar.getInstance().apply {
+            set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
+            set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
+            set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
+            set(Calendar.HOUR_OF_DAY, 12)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return localCal.timeInMillis
+    }
+
+    /**
+     * Converts a local timestamp to UTC midnight for initializing Material 3 DatePicker state.
+     */
+    fun localMillisToUtcPickerMillis(localMillis: Long): Long {
+        val localCal = Calendar.getInstance().apply {
+            timeInMillis = localMillis
+        }
+        val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            set(Calendar.YEAR, localCal.get(Calendar.YEAR))
+            set(Calendar.MONTH, localCal.get(Calendar.MONTH))
+            set(Calendar.DAY_OF_MONTH, localCal.get(Calendar.DAY_OF_MONTH))
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return utcCal.timeInMillis
     }
 
     fun currentMonthBounds(nowMillis: Long = System.currentTimeMillis()): Pair<Long, Long> {
@@ -375,11 +415,13 @@ object FinanceAnalytics {
     }
 
     fun formatShortDate(millis: Long): String {
-        val todayStart = startOfDay(System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val todayStart = startOfDay(now)
+        val todayEnd = endOfDay(now)
         val yesterdayStart = todayStart - 86_400_000L
         return when {
-            millis >= todayStart -> "Today"
-            millis >= yesterdayStart -> "Yesterday"
+            millis in todayStart..todayEnd -> "Today"
+            millis in yesterdayStart until todayStart -> "Yesterday"
             else -> SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(millis))
         }
     }

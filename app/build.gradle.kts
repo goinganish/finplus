@@ -13,11 +13,15 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
+    val appVersionCode = (project.findProperty("FINPULSE_VERSION_CODE") as? String)?.toIntOrNull() ?: 2
+    val appVersionName = (project.findProperty("FINPULSE_VERSION_NAME") as? String)?.takeIf { it.isNotBlank() } ?: "1.1.0"
+
     applicationId = "com.aistudio.finpulse.xkmrqz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = appVersionCode
+    versionName = appVersionName
+    buildConfigField("String", "GITHUB_REPO", "\"goinganish/finplus\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -137,7 +137,15 @@ fun AddEditExpenseSheet(
     var selectedCategoryId by remember {
         mutableStateOf(
             editingExpense?.categoryId
-                ?: presetCategoryId?.takeIf { id -> categories.any { it.id == id } }
+                ?: presetCategoryId?.let { preset ->
+                    categories.firstOrNull { it.id == preset }?.id
+                        ?: when (preset) {
+                            "cat_food" -> categories.firstOrNull { it.name.contains("food", ignoreCase = true) }?.id
+                            "cat_transport" -> categories.firstOrNull { it.name.contains("transport", ignoreCase = true) }?.id
+                            "cat_shopping" -> categories.firstOrNull { it.name.contains("shop", ignoreCase = true) }?.id
+                            else -> null
+                        }
+                }
                 ?: categories.firstOrNull()?.id
                 ?: ""
         )
@@ -156,12 +164,16 @@ fun AddEditExpenseSheet(
     }
 
     if (showDatePicker) {
-        val dpState = rememberDatePickerState(initialSelectedDateMillis = dateMillis)
+        val dpState = rememberDatePickerState(
+            initialSelectedDateMillis = FinanceAnalytics.localMillisToUtcPickerMillis(dateMillis)
+        )
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
                 TextButton(onClick = {
-                    dpState.selectedDateMillis?.let { dateMillis = it }
+                    dpState.selectedDateMillis?.let {
+                        dateMillis = FinanceAnalytics.utcPickerMillisToLocalNoon(it)
+                    }
                     showDatePicker = false
                 }) { Text("OK") }
             },
@@ -417,12 +429,16 @@ fun AddEditIncomeSheet(
     var showDatePicker by remember { mutableStateOf(false) }
 
     if (showDatePicker) {
-        val dpState = rememberDatePickerState(initialSelectedDateMillis = dateMillis)
+        val dpState = rememberDatePickerState(
+            initialSelectedDateMillis = FinanceAnalytics.localMillisToUtcPickerMillis(dateMillis)
+        )
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
                 TextButton(onClick = {
-                    dpState.selectedDateMillis?.let { dateMillis = it }
+                    dpState.selectedDateMillis?.let {
+                        dateMillis = FinanceAnalytics.utcPickerMillisToLocalNoon(it)
+                    }
                     showDatePicker = false
                 }) { Text("OK") }
             },

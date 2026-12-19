@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -47,6 +48,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -65,7 +67,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -92,13 +97,19 @@ import com.example.ui.sheets.AddEditIncomeSheet
 import com.example.ui.sheets.AddSmartRuleSheet
 import com.example.ui.sheets.DailyDigestReportSheet
 import com.example.ui.theme.FinPulseTheme
+import com.example.update.AppUpdateManager
+import com.example.update.GitHubReleaseInfo
+import com.example.update.UpdateCheckState
 import com.example.widget.FinPulseWidgetProvider
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Calendar
 
 data class LaunchAction(
@@ -255,6 +266,37 @@ private fun AuthenticatedFinPulseApp(
     var showSmartRuleSheet by remember { mutableStateOf(false) }
     var showDailyReportSheet by remember { mutableStateOf(false) }
 
+    var autoCheckUpdates by remember { mutableStateOf(AppUpdateManager.isAutoCheckEnabled(context)) }
+    var updateCheckState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
+    var updatePromptRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.refreshClock()
+                Lifecycle.Event.ON_STOP -> FinPulseWidgetProvider.refreshAllWidgets(context)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Automatic check for new GitHub releases on launch when enabled
+    LaunchedEffect(Unit) {
+        if (autoCheckUpdates) {
+            updateCheckState = UpdateCheckState.Checking
+            val result = AppUpdateManager.checkForUpdate(context)
+            updateCheckState = result
+            if (result is UpdateCheckState.UpdateAvailable &&
+                !AppUpdateManager.isReleaseDismissed(context, result.release.releaseIdentifier)
+            ) {
+                updatePromptRelease = result.release
+            }
+        }
+    }
+
     var hasNotifPermission by remember {
         mutableStateOf(FinanceNotificationHelper.hasNotificationPermission(context))
     }
@@ -308,14 +350,19 @@ private fun AuthenticatedFinPulseApp(
     val successData = (uiState as? UiState.Success)?.data
     LaunchedEffect(successData) {
         if (successData != null) {
-            DailyDigestStore.saveSnapshot(
-                context = context,
-                digest = successData.dailyDigest,
-                currencySymbol = successData.currencySymbol,
-                dailyReportEnabled = successData.settings.dailyReportEnabled,
-                dailyReportHour = successData.settings.dailyReportHour.toInt(),
-                dailyReportMinute = successData.settings.dailyReportMinute.toInt()
-            )
+            withContext(Dispatchers.IO) {
+                DailyDigestStore.saveSnapshot(
+                    context = context,
+                    digest = successData.dailyDigest,
+                    monthlyBalanceCents = successData.monthlyRemainingCents,
+                    monthlySpentCents = successData.monthlyTotalSpentCents,
+                    monthlyIncomeCents = successData.monthlyPlannedIncomeCents,
+                    currencySymbol = successData.currencySymbol,
+                    dailyReportEnabled = successData.settings.dailyReportEnabled,
+                    dailyReportHour = successData.settings.dailyReportHour.toInt(),
+                    dailyReportMinute = successData.settings.dailyReportMinute.toInt()
+                )
+            }
             DailyReportScheduler.scheduleDailyReport(
                 context = context,
                 enabled = successData.settings.dailyReportEnabled,
@@ -563,6 +610,8 @@ private fun AuthenticatedFinPulseApp(
                                                 state = data,
                                                 userEmail = userEmail,
                                                 hasNotificationPermission = hasNotifPermission,
+                                                updateCheckState = updateCheckState,
+                                                autoCheckUpdates = autoCheckUpdates,
                                                 onRequestNotificationPermission = requestNotificationPermission,
                                                 onUpdateCurrency = { sym ->
                                                     viewModel.updateSettings(currencySymbol = sym)
@@ -583,6 +632,59 @@ private fun AuthenticatedFinPulseApp(
                                                     viewModel.showMessage("9 PM Daily Report notification sent")
                                                 },
                                                 onWidgetPinFeedback = viewModel::showMessage,
+                                                onSyncWidgetNow = {
+                                                    scope.launch {
+                                                        withContext(Dispatchers.IO) {
+                                                            DailyDigestStore.saveSnapshot(
+                                                                context = context,
+                                                                digest = data.dailyDigest,
+                                                                monthlyBalanceCents = data.monthlyRemainingCents,
+                                                                monthlySpentCents = data.monthlyTotalSpentCents,
+                                                                monthlyIncomeCents = data.monthlyPlannedIncomeCents,
+                                                                currencySymbol = data.currencySymbol,
+                                                                dailyReportEnabled = data.settings.dailyReportEnabled,
+                                                                dailyReportHour = data.settings.dailyReportHour.toInt(),
+                                                                dailyReportMinute = data.settings.dailyReportMinute.toInt()
+                                                            )
+                                                        }
+                                                        FinPulseWidgetProvider.refreshAllWidgets(context)
+                                                        viewModel.showMessage("Home screen widget synced")
+                                                    }
+                                                },
+                                                onToggleAutoCheckUpdates = { enabled ->
+                                                    autoCheckUpdates = enabled
+                                                    AppUpdateManager.setAutoCheckEnabled(context, enabled)
+                                                    viewModel.showMessage(
+                                                        if (enabled) "Auto-check for GitHub updates enabled"
+                                                        else "Auto-check for updates disabled"
+                                                    )
+                                                },
+                                                onManualCheckForUpdate = {
+                                                    scope.launch {
+                                                        updateCheckState = UpdateCheckState.Checking
+                                                        val result = AppUpdateManager.checkForUpdate(context)
+                                                        updateCheckState = result
+                                                        when (result) {
+                                                            is UpdateCheckState.UpdateAvailable -> {
+                                                                updatePromptRelease = result.release
+                                                            }
+                                                            is UpdateCheckState.UpToDate -> {
+                                                                viewModel.showMessage("FinPulse is up to date (v${result.currentVersionName})")
+                                                            }
+                                                            is UpdateCheckState.Error -> {
+                                                                viewModel.showMessage(result.message)
+                                                            }
+                                                            else -> Unit
+                                                        }
+                                                    }
+                                                },
+                                                onDownloadUpdate = { release ->
+                                                    val opened = AppUpdateManager.openDownloadInBrowser(context, release)
+                                                    viewModel.showMessage(
+                                                        if (opened) "Opening GitHub update download..."
+                                                        else "Could not open browser for update link"
+                                                    )
+                                                },
                                                 onSignOut = {
                                                     signOutUser(credentialManager, scope)
                                                 }
@@ -659,6 +761,57 @@ private fun AuthenticatedFinPulseApp(
             ),
             categories = successData.categories,
             onDismiss = { showDailyReportSheet = false }
+        )
+    }
+
+    updatePromptRelease?.let { release ->
+        AlertDialog(
+            onDismissRequest = { updatePromptRelease = null },
+            title = { Text("Update Available") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "${release.releaseTitle} is available on GitHub.",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        text = "Published: ${release.publishedAtLabel}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Tap Download Update to open the latest APK in your browser and confirm installation.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val opened = AppUpdateManager.openDownloadInBrowser(context, release)
+                        updatePromptRelease = null
+                        viewModel.showMessage(
+                            if (opened) "Opening GitHub update download..."
+                            else "Could not open browser for update link"
+                        )
+                    },
+                    modifier = Modifier.testTag("dialog_download_update_btn")
+                ) {
+                    Text("Download Update")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        AppUpdateManager.dismissRelease(context, release.releaseIdentifier)
+                        updatePromptRelease = null
+                    },
+                    modifier = Modifier.testTag("dialog_dismiss_update_btn")
+                ) {
+                    Text("Later")
+                }
+            }
         )
     }
 }

@@ -92,8 +92,8 @@ fun ReportsScreen(
 
     if (showDateRangeDialog) {
         val pickerState = rememberDateRangePickerState(
-            initialSelectedStartDateMillis = report.startMillis,
-            initialSelectedEndDateMillis = report.endMillis
+            initialSelectedStartDateMillis = FinanceAnalytics.localMillisToUtcPickerMillis(report.startMillis),
+            initialSelectedEndDateMillis = FinanceAnalytics.localMillisToUtcPickerMillis(report.endMillis)
         )
         DatePickerDialog(
             onDismissRequest = { showDateRangeDialog = false },
@@ -103,7 +103,10 @@ fun ReportsScreen(
                         val s = pickerState.selectedStartDateMillis
                         val e = pickerState.selectedEndDateMillis ?: s
                         if (s != null && e != null) {
-                            onSelectCustomRange(s, e)
+                            onSelectCustomRange(
+                                FinanceAnalytics.utcPickerMillisToLocalNoon(s),
+                                FinanceAnalytics.utcPickerMillisToLocalNoon(e)
+                            )
                         }
                         showDateRangeDialog = false
                     },

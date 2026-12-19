@@ -64,9 +64,19 @@ jobs:
           fi
 
       - name: Build Debug APK
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
+          VERSION_CODE=$((100 + RUN_NUMBER))
+          VERSION_NAME="1.1.${RUN_NUMBER}"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+          ./gradlew :app:assembleDebug \
+            -PFINPULSE_VERSION_CODE="$VERSION_CODE" \
+            -PFINPULSE_VERSION_NAME="$VERSION_NAME" \
+            --no-daemon --no-configuration-cache --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
           cp app/build/outputs/apk/debug/app-debug.apk FinPulse-debug.apk
 
       - name: Upload APK build artifact
@@ -79,13 +89,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          RELEASE_TITLE="FinPulse v${VERSION_NAME} (Build ${VERSION_CODE})"
+          RELEASE_NOTES=$(printf "Latest automated Android APK build for **FinPulse**.\n\n- version_name: v%s\n- version_code: %s\n- Commit: \`%s\`\n\n**Direct APK Download:** https://github.com/%s/releases/latest/download/FinPulse-debug.apk" \
+            "$VERSION_NAME" "$VERSION_CODE" "${GITHUB_SHA::7}" "${{ github.repository }}")
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest FinPulse-debug.apk --clobber
             gh release edit latest \
-              --title "FinPulse Latest APK" \
-              --notes "Latest automated Android APK build for **FinPulse**.\n\n**Direct APK Download:** https://github.com/${{ github.repository }}/releases/latest/download/FinPulse-debug.apk"
+              --title "$RELEASE_TITLE" \
+              --notes "$RELEASE_NOTES"
           else
             gh release create latest FinPulse-debug.apk \
-              --title "FinPulse Latest APK" \
-              --notes "Latest automated Android APK build for **FinPulse**.\n\n**Direct APK Download:** https://github.com/${{ github.repository }}/releases/latest/download/FinPulse-debug.apk"
+              --title "$RELEASE_TITLE" \
+              --notes "$RELEASE_NOTES"
           fi

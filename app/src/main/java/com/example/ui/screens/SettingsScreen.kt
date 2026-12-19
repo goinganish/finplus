@@ -19,14 +19,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -51,9 +55,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.domain.FinanceAnalytics
 import com.example.ui.FinanceDashboardState
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.update.GitHubReleaseInfo
+import com.example.update.UpdateCheckState
 import com.example.widget.FinPulseWidgetProvider
 import kotlin.math.roundToLong
 
@@ -63,6 +70,8 @@ fun SettingsScreen(
     state: FinanceDashboardState,
     userEmail: String?,
     hasNotificationPermission: Boolean,
+    updateCheckState: UpdateCheckState,
+    autoCheckUpdates: Boolean,
     onRequestNotificationPermission: () -> Unit,
     onUpdateCurrency: (String) -> Unit,
     onUpdateAlertThreshold: (Long) -> Unit,
@@ -70,6 +79,10 @@ fun SettingsScreen(
     onOpenDailyReportPreview: () -> Unit,
     onSendTestDailyNotification: () -> Unit,
     onWidgetPinFeedback: (String) -> Unit,
+    onSyncWidgetNow: () -> Unit,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    onManualCheckForUpdate: () -> Unit,
+    onDownloadUpdate: (GitHubReleaseInfo) -> Unit,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -369,29 +382,182 @@ fun SettingsScreen(
                         )
                     }
                     Text(
-                        text = "Pin the FinPulse widget to your home screen to view today's spend and log Food, Transport, or Shopping expenses with one tap.",
+                        text = "Pin the FinPulse widget to your home screen to view your synced monthly safe balance, monthly spend, and today's target with one-tap quick add.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                     )
-                    Button(
-                        onClick = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                val manager = AppWidgetManager.getInstance(context)
-                                val provider = ComponentName(context, FinPulseWidgetProvider::class.java)
-                                if (manager.isRequestPinAppWidgetSupported) {
-                                    manager.requestPinAppWidget(provider, null, null)
-                                    onWidgetPinFeedback("Pin widget dialog opened")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    val manager = AppWidgetManager.getInstance(context)
+                                    val provider = ComponentName(context, FinPulseWidgetProvider::class.java)
+                                    if (manager.isRequestPinAppWidgetSupported) {
+                                        manager.requestPinAppWidget(provider, null, null)
+                                        onWidgetPinFeedback("Pin widget dialog opened")
+                                    } else {
+                                        onWidgetPinFeedback("Long-press your home screen -> Widgets -> FinPulse Quick Add")
+                                    }
                                 } else {
                                     onWidgetPinFeedback("Long-press your home screen -> Widgets -> FinPulse Quick Add")
                                 }
-                            } else {
-                                onWidgetPinFeedback("Long-press your home screen -> Widgets -> FinPulse Quick Add")
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.testTag("pin_widget_button")
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("pin_widget_button")
+                        ) {
+                            Text("Add Widget")
+                        }
+                        OutlinedButton(
+                            onClick = onSyncWidgetNow,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.testTag("sync_widget_now_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Sync widget now",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Sync Now")
+                        }
+                    }
+                }
+            }
+        }
+
+        // GitHub App Updates Card
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Add Widget to Home Screen")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column {
+                                Text(
+                                    text = "App Updates",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text(
+                                    text = "Installed: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Check automatically",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Automatically check GitHub Releases when opening FinPulse",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = autoCheckUpdates,
+                            onCheckedChange = onToggleAutoCheckUpdates,
+                            modifier = Modifier.testTag("toggle_auto_update_switch")
+                        )
+                    }
+
+                    val statusText = when (updateCheckState) {
+                        UpdateCheckState.Idle -> "Source: GitHub (${BuildConfig.GITHUB_REPO})"
+                        UpdateCheckState.Checking -> "Checking GitHub for the latest release..."
+                        is UpdateCheckState.UpToDate -> "You're up to date (v${updateCheckState.currentVersionName})."
+                        is UpdateCheckState.UpdateAvailable ->
+                            "New version available: ${updateCheckState.release.releaseTitle} (${updateCheckState.release.publishedAtLabel})"
+                        is UpdateCheckState.Error -> updateCheckState.message
+                    }
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when (updateCheckState) {
+                            is UpdateCheckState.UpdateAvailable -> MaterialTheme.colorScheme.primary
+                            is UpdateCheckState.Error -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onManualCheckForUpdate,
+                            enabled = updateCheckState !is UpdateCheckState.Checking,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("check_for_update_button")
+                        ) {
+                            if (updateCheckState is UpdateCheckState.Checking) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Checking...")
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Check for Update")
+                            }
+                        }
+
+                        if (updateCheckState is UpdateCheckState.UpdateAvailable) {
+                            Button(
+                                onClick = { onDownloadUpdate(updateCheckState.release) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("download_update_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Download")
+                            }
+                        }
                     }
                 }
             }

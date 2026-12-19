@@ -78,6 +78,8 @@ class FinanceViewModel(
     private val _reportFilter = MutableStateFlow(ReportFilterState())
     val reportFilter: StateFlow<ReportFilterState> = _reportFilter.asStateFlow()
 
+    private val _clockTick = MutableStateFlow(System.currentTimeMillis())
+
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
@@ -122,9 +124,10 @@ class FinanceViewModel(
 
     val uiState: StateFlow<UiState<FinanceDashboardState>> = combine(
         coreFlow,
-        _reportFilter
-    ) { core, filter ->
-        val now = System.currentTimeMillis()
+        _reportFilter,
+        _clockTick
+    ) { core, filter, clockNow ->
+        val now = maxOf(clockNow, System.currentTimeMillis())
         val monthlyIncome = FinanceAnalytics.computeMonthlyPlannedIncomeCents(core.incomes, now)
         val (monthStart, monthEnd) = FinanceAnalytics.currentMonthBounds(now)
         val monthlySpent = core.expenses
@@ -198,6 +201,10 @@ class FinanceViewModel(
 
     fun showMessage(msg: String) {
         _snackbarMessage.value = msg
+    }
+
+    fun refreshClock() {
+        _clockTick.value = System.currentTimeMillis()
     }
 
     fun selectReportMode(mode: ReportPeriodMode) {
