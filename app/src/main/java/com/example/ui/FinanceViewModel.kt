@@ -11,6 +11,9 @@ import com.example.data.model.BudgetCategory
 import com.example.data.model.ExpenseEntry
 import com.example.data.model.IncomeEntry
 import com.example.data.model.IncomeFrequency
+import com.example.data.model.InvestmentAssetClass
+import com.example.data.model.InvestmentEntry
+import com.example.data.model.InvestmentEntryType
 import com.example.data.model.SavingsEntry
 import com.example.data.model.SavingsEntryType
 import com.example.data.model.SmartRule
@@ -20,6 +23,7 @@ import com.example.domain.BudgetHealthStatus
 import com.example.domain.CategoryBudgetSummary
 import com.example.domain.DailyDigestReport
 import com.example.domain.FinanceAnalytics
+import com.example.domain.InvestmentPortfolioSummary
 import com.example.domain.PeriodReport
 import com.example.domain.ReportPeriodMode
 import com.example.domain.SavingsIntelligence
@@ -71,6 +75,8 @@ data class FinanceDashboardState(
     val monthlyAutoSavedCents: Long,
     val monthlyAutoSaveCount: Int,
     val monthlyManualSavedCents: Long,
+    val investmentEntries: List<InvestmentEntry>,
+    val investmentSummary: InvestmentPortfolioSummary,
     val monthlyPlannedIncomeCents: Long,
     val monthlyTotalSpentCents: Long,
     val totalAllocatedPercent: Long,
@@ -81,8 +87,13 @@ data class FinanceDashboardState(
     val savingsIntelligence: SavingsIntelligence
 ) {
     val currencySymbol: String get() = settings.currencySymbol.ifBlank { "$" }
+    val combinedNetWealthCents: Long
+        get() = savingsAccountBalanceCents + investmentSummary.totalFairValueCents
     val monthlyRemainingCents: Long
-        get() = monthlyPlannedIncomeCents - monthlyTotalSpentCents - monthlyAutoSavedCents
+        get() = monthlyPlannedIncomeCents -
+            monthlyTotalSpentCents -
+            monthlyAutoSavedCents -
+            investmentSummary.monthlyDirectAssetBuysCents
     val alertSummaries: List<CategoryBudgetSummary>
         get() = categorySummaries.filter { it.status != BudgetHealthStatus.HEALTHY }
 }
@@ -135,9 +146,10 @@ class FinanceViewModel(
     val uiState: StateFlow<UiState<FinanceDashboardState>> = combine(
         coreFlow,
         repository.observeSavingsEntries(currentUserId),
+        repository.observeInvestmentEntries(currentUserId),
         _reportFilter,
         _clockTick
-    ) { core, savingsEntries, filter, clockNow ->
+    ) { core, savingsEntries, investmentEntries, filter, clockNow ->
         val now = maxOf(clockNow, System.currentTimeMillis())
         val monthlyIncome = FinanceAnalytics.computeMonthlyPlannedIncomeCents(core.incomes, now)
         val (monthStart, monthEnd) = FinanceAnalytics.currentMonthBounds(now)
@@ -152,6 +164,11 @@ class FinanceViewModel(
         val monthlyManualSaved = monthSavingsEntries
             .filter { it.entryTypeEnum() != SavingsEntryType.AUTO_EXPENSE }
             .sumOf { it.signedAmountCents() }
+
+        val investmentSummary = FinanceAnalytics.computeInvestmentSummary(
+            entries = investmentEntries,
+            nowMillis = now
+        )
 
         val summaries = FinanceAnalytics.computeCategorySummaries(
             categories = core.categories,
@@ -187,6 +204,7 @@ class FinanceViewModel(
             alertThresholdPercent = core.settings.alertThresholdPercent,
             currencySymbol = core.settings.currencySymbol.ifBlank { "$" },
             monthlyAutoSavedCents = monthlyAutoSaved,
+            monthlyDirectAssetBuysCents = investmentSummary.monthlyDirectAssetBuysCents,
             nowMillis = now
         )
 
@@ -202,6 +220,8 @@ class FinanceViewModel(
                 monthlyAutoSavedCents = monthlyAutoSaved,
                 monthlyAutoSaveCount = monthlyAutoSaves.size,
                 monthlyManualSavedCents = monthlyManualSaved,
+                investmentEntries = investmentEntries,
+                investmentSummary = investmentSummary,
                 monthlyPlannedIncomeCents = monthlyIncome,
                 monthlyTotalSpentCents = monthlySpent,
                 totalAllocatedPercent = core.categories.sumOf { it.allocationPercent },
@@ -462,7 +482,8 @@ class FinanceViewModel(
         category: BudgetCategory,
         dateEpochMillis: Long,
         note: String?,
-        autoCategorized: Boolean
+        autoCategorized: Boolean,
+        preferredAssetClass: InvestmentAssetClass? = null
     ) {
         val snapshot = currentData()
         val existingRules = snapshot?.smartRules.orEmpty()
@@ -470,6 +491,7 @@ class FinanceViewModel(
         val autoSavePercent = snapshot?.settings?.autoSavePercent ?: 10L
         val symbol = snapshot?.currencySymbol ?: "$"
         val isSavingsCat = FinanceAnalytics.isSavingsCategory(category)
+        val isInvestCat = FinanceAnalytics.isInvestmentCategory(category)
         viewModelScope.launch {
             val result = repository.saveExpense(
                 id = id,
@@ -483,7 +505,9 @@ class FinanceViewModel(
                 existingRules = existingRules,
                 autoSaveEnabled = autoSaveEnabled,
                 autoSavePercent = autoSavePercent,
-                isSavingsCategory = isSavingsCat
+                isSavingsCategory = isSavingsCat,
+                isInvestmentCategory = isInvestCat,
+                preferredAssetClass = preferredAssetClass
             )
             result.fold(
                 onSuccess = { autoSavedCents ->
@@ -495,10 +519,14 @@ class FinanceViewModel(
                         dateEpochMillis = dateEpochMillis
                     )
                     _snackbarMessage.value = when {
+                        id == null && isInvestCat ->
+                            "Capitalized into Investment Assets (${FinanceAnalytics.formatCurrency(amountCents, symbol)})"
                         id == null && autoSavedCents > 0L ->
                             "Logged ${category.name} • +${FinanceAnalytics.formatCurrency(autoSavedCents, symbol)} auto-saved (${autoSavePercent}%)"
                         id == null ->
                             "Logged ${category.name} expense • Smart rule learned"
+                        isInvestCat ->
+                            "Expense updated • Investment Asset synced"
                         autoSavedCents > 0L ->
                             "Expense updated • Auto-save synced (${FinanceAnalytics.formatCurrency(autoSavedCents, symbol)})"
                         else ->
@@ -636,6 +664,71 @@ class FinanceViewModel(
             repository.deleteSavingsEntry(entryId).fold(
                 onSuccess = { _snackbarMessage.value = "Savings entry removed" },
                 onFailure = { _snackbarMessage.value = it.localizedMessage ?: "Could not delete entry" }
+            )
+        }
+    }
+
+    // --- Investment Asset Account Actions (IFRS / IAS 7) ---
+
+    fun saveInvestmentEntry(
+        id: String?,
+        title: String,
+        assetClass: InvestmentAssetClass,
+        entryType: InvestmentEntryType,
+        amountCents: Long,
+        currentValueCents: Long,
+        dateEpochMillis: Long,
+        note: String?,
+        recordAsExpense: Boolean = false
+    ) {
+        val snapshot = currentData()
+        val symbol = snapshot?.currencySymbol ?: "$"
+        if (id == null && recordAsExpense && entryType == InvestmentEntryType.ASSET_BUY) {
+            val investCategory = snapshot?.categories?.firstOrNull { FinanceAnalytics.isInvestmentCategory(it) }
+            if (investCategory != null) {
+                saveExpense(
+                    id = null,
+                    title = title,
+                    amountCents = amountCents,
+                    category = investCategory,
+                    dateEpochMillis = dateEpochMillis,
+                    note = note,
+                    autoCategorized = false,
+                    preferredAssetClass = assetClass
+                )
+                return
+            }
+        }
+        viewModelScope.launch {
+            repository.saveInvestmentEntry(
+                id = id,
+                title = title,
+                assetClass = assetClass,
+                entryType = entryType,
+                amountCents = amountCents,
+                currentValueCents = currentValueCents,
+                dateEpochMillis = dateEpochMillis,
+                note = note
+            ).fold(
+                onSuccess = {
+                    val formatted = FinanceAnalytics.formatCurrency(currentValueCents, symbol)
+                    _snackbarMessage.value = when {
+                        id != null -> "Investment updated • Fair value $formatted"
+                        entryType == InvestmentEntryType.DIVIDEND_GAIN -> "Logged dividend/yield (+$formatted)"
+                        entryType == InvestmentEntryType.ASSET_SELL -> "Recorded asset disposal ($formatted)"
+                        else -> "Added ${assetClass.label} asset ($formatted)"
+                    }
+                },
+                onFailure = { _snackbarMessage.value = it.localizedMessage ?: "Could not save investment" }
+            )
+        }
+    }
+
+    fun deleteInvestmentEntry(entryId: String) {
+        viewModelScope.launch {
+            repository.deleteInvestmentEntry(entryId).fold(
+                onSuccess = { _snackbarMessage.value = "Investment entry removed" },
+                onFailure = { _snackbarMessage.value = it.localizedMessage ?: "Could not delete investment" }
             )
         }
     }

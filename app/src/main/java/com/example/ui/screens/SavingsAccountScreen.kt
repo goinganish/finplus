@@ -67,6 +67,10 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.animation.Crossfade
+import androidx.compose.material.icons.rounded.TrendingUp
+import com.example.data.model.InvestmentAssetClass
+import com.example.data.model.InvestmentEntryType
 import com.example.data.model.SavingsEntry
 import com.example.data.model.SavingsEntryType
 import com.example.domain.FinanceAnalytics
@@ -84,9 +88,23 @@ import kotlin.math.roundToLong
 @Composable
 fun SavingsAccountScreen(
     state: FinanceDashboardState,
+    selectedSubTab: Int,
+    onSelectSubTab: (Int) -> Unit,
     onUpdateAutoSaveRule: (enabled: Boolean?, percent: Long?) -> Unit,
     onAddManualEntry: (title: String, amountCents: Long, entryType: SavingsEntryType) -> Unit,
     onDeleteSavingsEntry: (String) -> Unit,
+    onSaveInvestment: (
+        id: String?,
+        title: String,
+        assetClass: InvestmentAssetClass,
+        entryType: InvestmentEntryType,
+        amountCents: Long,
+        currentValueCents: Long,
+        dateEpochMillis: Long,
+        note: String?,
+        recordAsExpense: Boolean
+    ) -> Unit,
+    onDeleteInvestment: (String) -> Unit,
     onOpenOcrScanner: () -> Unit
 ) {
     val symbol = state.currencySymbol
@@ -95,13 +113,65 @@ fun SavingsAccountScreen(
 
     var manualSheetType by remember { mutableStateOf<SavingsEntryType?>(null) }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("savings_account_list"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        // 2-Segment Wealth Switcher: Savings Account | Investments (IFRS Assets)
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .testTag("wealth_vault_switcher")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                VaultSegmentTab(
+                    label = "Savings",
+                    icon = Icons.Rounded.Savings,
+                    selected = selectedSubTab == 0,
+                    activeColor = MaterialTheme.colorScheme.primary,
+                    onClick = { onSelectSubTab(0) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("vault_tab_savings")
+                )
+                VaultSegmentTab(
+                    label = "Investments",
+                    icon = Icons.Rounded.TrendingUp,
+                    selected = selectedSubTab == 1,
+                    activeColor = Color(0xFF4F46E5),
+                    onClick = { onSelectSubTab(1) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("vault_tab_investments")
+                )
+            }
+        }
+
+        Crossfade(
+            targetState = selectedSubTab,
+            label = "wealth_vault_crossfade",
+            modifier = Modifier.weight(1f)
+        ) { subTab ->
+            if (subTab == 1) {
+                InvestmentsAccountContent(
+                    state = state,
+                    onSaveInvestment = onSaveInvestment,
+                    onDeleteInvestment = onDeleteInvestment,
+                    onOpenOcrScanner = onOpenOcrScanner
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("savings_account_list"),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
         // Screen Header
         item {
             Row(
@@ -266,6 +336,9 @@ fun SavingsAccountScreen(
             }
         }
     }
+            }
+        }
+    }
 
     manualSheetType?.let { type ->
         ManualSavingsEntrySheet(
@@ -277,6 +350,46 @@ fun SavingsAccountScreen(
             },
             onDismiss = { manualSheetType = null }
         )
+    }
+}
+
+@Composable
+private fun VaultSegmentTab(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    activeColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+        shadowElevation = if (selected) 2.dp else 0.dp,
+        modifier = modifier.height(48.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (selected) activeColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

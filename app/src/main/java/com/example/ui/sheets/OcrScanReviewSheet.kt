@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Savings
+import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -86,7 +87,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.model.BudgetCategory
 import com.example.data.model.IncomeFrequency
-import com.example.data.model.SavingsEntryType
+import com.example.data.model.InvestmentAssetClass
 import com.example.data.model.SmartRule
 import com.example.domain.FinanceAnalytics
 import com.example.ocr.FinancialDocumentParser
@@ -137,6 +138,14 @@ fun OcrScanReviewSheet(
         amountCents: Long,
         dateEpochMillis: Long
     ) -> Unit,
+    onSaveInvestment: (
+        title: String,
+        amountCents: Long,
+        assetClass: InvestmentAssetClass,
+        dateEpochMillis: Long,
+        note: String?,
+        recordAsExpense: Boolean
+    ) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -156,6 +165,8 @@ fun OcrScanReviewSheet(
     var noteText by remember { mutableStateOf("") }
     var dateMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var selectedCategoryId by remember { mutableStateOf(categories.firstOrNull()?.id ?: "") }
+    var selectedAssetClass by remember { mutableStateOf(InvestmentAssetClass.EQUITIES) }
+    var recordInvestmentAsExpense by remember { mutableStateOf(false) }
     var incomeRecurring by remember { mutableStateOf(false) }
     var incomeFrequency by remember { mutableStateOf(IncomeFrequency.MONTHLY) }
     var showRawText by remember { mutableStateOf(false) }
@@ -174,6 +185,8 @@ fun OcrScanReviewSheet(
         titleText = doc.title
         dateMillis = doc.dateEpochMillis
         selectedCategoryId = doc.suggestedCategoryId ?: categories.firstOrNull()?.id ?: ""
+        selectedAssetClass = doc.suggestedAssetClass ?: FinanceAnalytics.inferInvestmentAssetClass(doc.rawText)
+        recordInvestmentAsExpense = false
         noteText = "Scanned via ${doc.sourceType.label}"
         incomeRecurring = doc.title.contains("salary", ignoreCase = true) ||
             doc.rawText.contains("payroll", ignoreCase = true) ||
@@ -334,7 +347,9 @@ fun OcrScanReviewSheet(
     val selectedCategory = categories.firstOrNull { it.id == selectedCategoryId } ?: categories.firstOrNull()
     val canSave = when (selectedRecordType) {
         OcrRecordType.EXPENSE -> parsedCents != null && titleText.trim().isNotEmpty() && selectedCategory != null
-        OcrRecordType.INCOME, OcrRecordType.SAVINGS_DEPOSIT -> parsedCents != null && titleText.trim().isNotEmpty()
+        OcrRecordType.INCOME,
+        OcrRecordType.SAVINGS_DEPOSIT,
+        OcrRecordType.INVESTMENT -> parsedCents != null && titleText.trim().isNotEmpty()
     }
 
     ModalBottomSheet(
@@ -606,7 +621,7 @@ fun OcrScanReviewSheet(
                     }
                 }
 
-                // "Where It Fits" 3-Way Destination Selector
+                // "Where It Fits" 4-Way Destination Selector
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Where should this be recorded?",
@@ -614,7 +629,9 @@ fun OcrScanReviewSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OcrRecordType.entries.forEach { dest ->
@@ -628,9 +645,7 @@ fun OcrScanReviewSheet(
                                         maxLines = 1
                                     )
                                 },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("ocr_dest_${dest.name.lowercase()}")
+                                modifier = Modifier.testTag("ocr_dest_${dest.name.lowercase()}")
                             )
                         }
                     }
@@ -663,6 +678,7 @@ fun OcrScanReviewSheet(
                                 OcrRecordType.EXPENSE -> "Merchant or Bill Description"
                                 OcrRecordType.INCOME -> "Income Source / Payer"
                                 OcrRecordType.SAVINGS_DEPOSIT -> "Savings Deposit Label"
+                                OcrRecordType.INVESTMENT -> "Asset / Security / Fund Name"
                             }
                         )
                     },
@@ -715,7 +731,8 @@ fun OcrScanReviewSheet(
                             }
                         }
 
-                        // Live Auto-Save Preview Banner when saving as Expense
+                        // Live Auto-Save or IFRS Capitalization Preview Banner when saving as Expense
+                        val isInvestmentCat = selectedCategory != null && FinanceAnalytics.isInvestmentCategory(selectedCategory)
                         val autoSaveCents = if (parsedCents != null && selectedCategory != null) {
                             FinanceAnalytics.computeAutoSaveCents(
                                 amountCents = parsedCents,
@@ -725,7 +742,34 @@ fun OcrScanReviewSheet(
                             )
                         } else 0L
 
-                        AnimatedVisibility(visible = autoSaveCents > 0L) {
+                        AnimatedVisibility(visible = isInvestmentCat && parsedCents != null) {
+                            Surface(
+                                color = Color(0xFF6366F1).copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.TrendingUp,
+                                        contentDescription = null,
+                                        tint = Color(0xFF4F46E5),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = "IFRS Rule: Logged in Investments budget & auto-capitalized into your Investment Assets account (10% auto-save skipped).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(visible = !isInvestmentCat && autoSaveCents > 0L) {
                             Surface(
                                 color = MaterialTheme.colorScheme.primaryContainer,
                                 shape = RoundedCornerShape(14.dp),
@@ -853,6 +897,81 @@ fun OcrScanReviewSheet(
                             }
                         }
                     }
+
+                    OcrRecordType.INVESTMENT -> {
+                        Text(
+                            text = "IFRS Asset Class",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(vertical = 2.dp)
+                        ) {
+                            items(InvestmentAssetClass.entries, key = { it.name }) { assetClass ->
+                                FilterChip(
+                                    selected = selectedAssetClass == assetClass,
+                                    onClick = { selectedAssetClass = assetClass },
+                                    label = { Text(assetClass.label) },
+                                    modifier = Modifier.testTag("ocr_asset_${assetClass.name.lowercase()}")
+                                )
+                            }
+                        }
+
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.TrendingUp,
+                                        contentDescription = null,
+                                        tint = Color(0xFF4F46E5)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Also log under Investments expense",
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        Text(
+                                            text = if (recordInvestmentAsExpense) {
+                                                "Counted in your Investments % budget AND capitalized into Investment Assets (no double-count)"
+                                            } else {
+                                                "Pure Asset Account (IAS 7 Investing Outflow — excluded from living expenses)"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = recordInvestmentAsExpense,
+                                    onCheckedChange = { recordInvestmentAsExpense = it },
+                                    modifier = Modifier.testTag("ocr_invest_as_expense_switch")
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = noteText,
+                            onValueChange = { if (it.length <= 240) noteText = it },
+                            label = { Text("Note (optional)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
 
                 // Save Confirmed Record CTA
@@ -886,6 +1005,16 @@ fun OcrScanReviewSheet(
                             OcrRecordType.SAVINGS_DEPOSIT -> {
                                 onSaveSavingsDeposit(cleanTitle, cents, dateMillis)
                             }
+                            OcrRecordType.INVESTMENT -> {
+                                onSaveInvestment(
+                                    cleanTitle,
+                                    cents,
+                                    selectedAssetClass,
+                                    dateMillis,
+                                    cleanNote,
+                                    recordInvestmentAsExpense
+                                )
+                            }
                         }
                         onDismiss()
                     },
@@ -901,6 +1030,9 @@ fun OcrScanReviewSheet(
                             OcrRecordType.EXPENSE -> "Save to Expenses"
                             OcrRecordType.INCOME -> "Save to Income"
                             OcrRecordType.SAVINGS_DEPOSIT -> "Add to Savings Account"
+                            OcrRecordType.INVESTMENT ->
+                                if (recordInvestmentAsExpense) "Log Expense & Capitalize Asset"
+                                else "Add to Investment Assets"
                         },
                         style = MaterialTheme.typography.titleMedium
                     )

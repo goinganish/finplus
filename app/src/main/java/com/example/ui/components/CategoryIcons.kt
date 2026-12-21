@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Subscriptions
+import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -67,6 +68,7 @@ object CategoryIcons {
         CategoryIconOption("movie", "Fun", Icons.Rounded.Movie),
         CategoryIconOption("favorite", "Health", Icons.Rounded.Favorite),
         CategoryIconOption("savings", "Savings", Icons.Rounded.Savings),
+        CategoryIconOption("trending_up", "Invest", Icons.Rounded.TrendingUp),
         CategoryIconOption("local_cafe", "Coffee", Icons.Rounded.LocalCafe),
         CategoryIconOption("subscriptions", "Subs", Icons.Rounded.Subscriptions),
         CategoryIconOption("school", "Education", Icons.Rounded.School),

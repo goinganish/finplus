@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Savings
+import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -467,7 +468,8 @@ fun AddEditExpenseSheet(
                 }
             }
 
-            // Live Auto-Save Preview Banner
+            // Live IFRS Investment Capitalization or Auto-Save Preview Banner
+            val isInvestmentSelected = selectedCategory != null && FinanceAnalytics.isInvestmentCategory(selectedCategory)
             val autoSaveCents = remember(parsedCents, selectedCategory, autoSaveEnabled, autoSavePercent) {
                 if (parsedCents != null && selectedCategory != null) {
                     FinanceAnalytics.computeAutoSaveCents(
@@ -480,7 +482,48 @@ fun AddEditExpenseSheet(
             }
 
             AnimatedVisibility(
-                visible = autoSaveCents > 0L && parsedCents != null,
+                visible = isInvestmentSelected && parsedCents != null,
+                enter = fadeIn() + slideInVertically { it / 4 }
+            ) {
+                parsedCents?.let { invCents ->
+                    Surface(
+                        color = Color(0xFF4F46E5).copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("expense_ifrs_invest_preview")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.TrendingUp,
+                                contentDescription = null,
+                                tint = Color(0xFF4F46E5),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "IFRS Rule: +${FinanceAnalytics.formatCurrency(invCents, currencySymbol)} → Investment Assets",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Counted in Investments budget & capitalized into Net Worth Assets • 10% auto-save skipped",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = !isInvestmentSelected && autoSaveCents > 0L && parsedCents != null,
                 enter = fadeIn() + slideInVertically { it / 4 }
             ) {
                 parsedCents?.let { expCents ->

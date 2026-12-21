@@ -352,6 +352,72 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "InvestmentEntry": {
+      "title": "InvestmentEntry",
+      "description": "IFRS-aligned investment asset holding, capitalized expense-linked investment, dividend, or disposal.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Asset name, ticker, fund, or investment description."
+        },
+        "assetClass": {
+          "type": "string",
+          "enum": ["EQUITIES", "MUTUAL_FUNDS", "FIXED_INCOME", "COMMODITIES", "REAL_ESTATE", "RETIREMENT", "CRYPTO", "OTHER_ASSET"],
+          "description": "International asset classification."
+        },
+        "entryType": {
+          "type": "string",
+          "enum": ["ASSET_BUY", "EXPENSE_LINKED", "DIVIDEND_GAIN", "ASSET_SELL"],
+          "description": "Accounting treatment under IFRS/IAS 7."
+        },
+        "amountCents": {
+          "type": "integer",
+          "description": "Cost basis or transaction amount in integer cents (> 0)."
+        },
+        "currentValueCents": {
+          "type": "integer",
+          "description": "Fair market value in integer cents (>= 0) for IFRS 9 mark-to-market tracking."
+        },
+        "sourceExpenseId": {
+          "type": "string",
+          "description": "Optional linked ExpenseEntry document ID when entryType is EXPENSE_LINKED."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional broker, units, or accounting note."
+        },
+        "dateEpochMillis": {
+          "type": "integer",
+          "description": "Transaction date in epoch milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "assetClass",
+        "entryType",
+        "amountCents",
+        "currentValueCents",
+        "dateEpochMillis",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -378,6 +444,10 @@
     "/users/{userId}/savings_entries/{entryId}": {
       "schema": { "$ref": "#/entities/SavingsEntry" },
       "description": "User's Savings Account ledger including automatic expense round-ups/percentages, manual deposits, and withdrawals."
+    },
+    "/users/{userId}/investment_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/InvestmentEntry" },
+      "description": "User's IFRS-aligned Investment Asset Account holdings, capitalized investment expenses, dividends, and disposals."
     }
   }
 }

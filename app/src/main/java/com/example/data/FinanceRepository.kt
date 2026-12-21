@@ -7,6 +7,9 @@ import com.example.data.model.DefaultFinanceData
 import com.example.data.model.ExpenseEntry
 import com.example.data.model.IncomeEntry
 import com.example.data.model.IncomeFrequency
+import com.example.data.model.InvestmentAssetClass
+import com.example.data.model.InvestmentEntry
+import com.example.data.model.InvestmentEntryType
 import com.example.data.model.SavingsEntry
 import com.example.data.model.SavingsEntryType
 import com.example.data.model.SmartRule
@@ -170,6 +173,25 @@ class FinanceRepository(
         )
     }
 
+    fun observeInvestmentEntries(userId: String): Flow<List<InvestmentEntry>> = flow {
+        require(userId.isNotBlank()) { "User ID must not be blank" }
+        val path = "users/$userId/investment_entries"
+        emitAll(
+            userDoc(userId).collection("investment_entries")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        InvestmentEntry::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.dateEpochMillis }
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, path, userId)
+                    throw error
+                }
+        )
+    }
+
     private fun handleFlowError(
         error: Throwable,
         operationType: OperationType,
@@ -235,8 +257,9 @@ class FinanceRepository(
                 }
                 batch.commit().await()
             } else {
-                // Ensure categories exist if user cleared them and hasn't seeded
-                val catsSnap = profileRef.collection("categories").limit(1).get().await()
+                // Ensure categories exist if user cleared them and hasn't seeded,
+                // and ensure existing users receive the Investments category cleanly.
+                val catsSnap = profileRef.collection("categories").get().await()
                 val seeded = snapshot.getBoolean("seededDefaults") ?: false
                 if (catsSnap.isEmpty && !seeded) {
                     val batch = db.batch()
@@ -264,6 +287,30 @@ class FinanceRepository(
                         )
                     )
                     batch.commit().await()
+                } else if (!catsSnap.isEmpty) {
+                    val hasInvestCategory = catsSnap.documents.any { doc ->
+                        val name = (doc.getString("name") ?: "").lowercase()
+                        doc.id == "cat_investments" ||
+                            doc.getString("iconKey") == "trending_up" ||
+                            name.contains("invest")
+                    }
+                    if (!hasInvestCategory) {
+                        val existingSum = catsSnap.documents.sumOf { it.getLong("allocationPercent") ?: 0L }
+                        val suggestedAlloc = (100L - existingSum).coerceIn(0L, 10L)
+                        val nextOrder = catsSnap.documents.size.toLong().coerceAtMost(999L)
+                        profileRef.collection("categories").document("cat_investments").set(
+                            mapOf(
+                                "userId" to uid,
+                                "name" to "Investments",
+                                "iconKey" to "trending_up",
+                                "colorHex" to 0xFF6366F1L,
+                                "allocationPercent" to suggestedAlloc,
+                                "sortOrder" to nextOrder,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
                 }
             }
             Result.success(Unit)
@@ -552,7 +599,9 @@ class FinanceRepository(
         existingRules: List<SmartRule>,
         autoSaveEnabled: Boolean = true,
         autoSavePercent: Long = 10L,
-        isSavingsCategory: Boolean = false
+        isSavingsCategory: Boolean = false,
+        isInvestmentCategory: Boolean = false,
+        preferredAssetClass: InvestmentAssetClass? = null
     ): Result<Long> {
         var path = "users/unauthenticated/expenses"
         return try {
@@ -571,11 +620,14 @@ class FinanceRepository(
                 amountCents = amountCents,
                 autoSaveEnabled = autoSaveEnabled,
                 autoSavePercent = appliedPercent,
-                isSavingsCategory = isSavingsCategory
+                isSavingsCategory = isSavingsCategory || isInvestmentCategory
             )
+            val resolvedAssetClass = preferredAssetClass
+                ?: FinanceAnalytics.inferInvestmentAssetClass("$cleanTitle ${cleanNote.orEmpty()}")
 
             val col = userDoc(uid).collection("expenses")
             val savingsCol = userDoc(uid).collection("savings_entries")
+            val investCol = userDoc(uid).collection("investment_entries")
             val batch = db.batch()
 
             if (id.isNullOrBlank()) {
@@ -612,12 +664,32 @@ class FinanceRepository(
                         )
                     )
                 }
+
+                if (isInvestmentCategory) {
+                    val invRef = investCol.document("inv_${docRef.id}")
+                    val invPayload = mutableMapOf<String, Any>(
+                        "userId" to uid,
+                        "title" to cleanTitle,
+                        "assetClass" to resolvedAssetClass.name,
+                        "entryType" to InvestmentEntryType.EXPENSE_LINKED.name,
+                        "amountCents" to amountCents,
+                        "currentValueCents" to amountCents,
+                        "sourceExpenseId" to docRef.id,
+                        "dateEpochMillis" to dateEpochMillis,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (cleanNote != null) invPayload["note"] = cleanNote
+                    batch.set(invRef, invPayload)
+                }
                 batch.commit().await()
             } else {
                 val docRef = col.document(id)
                 val autoRef = savingsCol.document("auto_$id")
+                val invRef = investCol.document("inv_$id")
                 path = docRef.path
                 val autoExists = autoRef.get().await().exists()
+                val invSnap = invRef.get().await()
 
                 batch.update(
                     docRef,
@@ -665,6 +737,45 @@ class FinanceRepository(
                     }
                 } else if (autoExists) {
                     batch.delete(autoRef)
+                }
+
+                if (isInvestmentCategory) {
+                    if (invSnap.exists()) {
+                        val prevAmount = invSnap.getLong("amountCents") ?: amountCents
+                        val prevFair = invSnap.getLong("currentValueCents") ?: amountCents
+                        val updatedFair = if (prevFair == prevAmount) amountCents else prevFair
+                        batch.update(
+                            invRef,
+                            mapOf(
+                                "title" to cleanTitle,
+                                "assetClass" to (invSnap.getString("assetClass") ?: resolvedAssetClass.name),
+                                "entryType" to InvestmentEntryType.EXPENSE_LINKED.name,
+                                "amountCents" to amountCents,
+                                "currentValueCents" to updatedFair,
+                                "sourceExpenseId" to id,
+                                "note" to cleanNote,
+                                "dateEpochMillis" to dateEpochMillis,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    } else {
+                        val invPayload = mutableMapOf<String, Any>(
+                            "userId" to uid,
+                            "title" to cleanTitle,
+                            "assetClass" to resolvedAssetClass.name,
+                            "entryType" to InvestmentEntryType.EXPENSE_LINKED.name,
+                            "amountCents" to amountCents,
+                            "currentValueCents" to amountCents,
+                            "sourceExpenseId" to id,
+                            "dateEpochMillis" to dateEpochMillis,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        if (cleanNote != null) invPayload["note"] = cleanNote
+                        batch.set(invRef, invPayload)
+                    }
+                } else if (invSnap.exists()) {
+                    batch.delete(invRef)
                 }
                 batch.commit().await()
             }
@@ -750,11 +861,94 @@ class FinanceRepository(
             require(expenseId.isNotBlank()) { "Expense ID required" }
             val docRef = userDoc(uid).collection("expenses").document(expenseId)
             val autoRef = userDoc(uid).collection("savings_entries").document("auto_$expenseId")
+            val invRef = userDoc(uid).collection("investment_entries").document("inv_$expenseId")
             path = docRef.path
             val batch = db.batch()
             batch.delete(docRef)
             batch.delete(autoRef)
+            batch.delete(invRef)
             batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Investment Asset Account CRUD (IFRS / IAS 7) ---
+
+    suspend fun saveInvestmentEntry(
+        id: String?,
+        title: String,
+        assetClass: InvestmentAssetClass,
+        entryType: InvestmentEntryType,
+        amountCents: Long,
+        currentValueCents: Long,
+        dateEpochMillis: Long,
+        note: String?
+    ): Result<Unit> {
+        var path = "users/unauthenticated/investment_entries"
+        return try {
+            val uid = requireUserId()
+            val cleanTitle = title.trim().take(120)
+            require(cleanTitle.isNotEmpty()) { "Asset name is required" }
+            require(amountCents in 1L..100_000_000_000L) { "Amount must be greater than 0" }
+            require(currentValueCents in 0L..100_000_000_000L) { "Market value cannot be negative" }
+            require(dateEpochMillis > 0L) { "Valid date is required" }
+            val cleanNote = note?.trim()?.take(240)?.takeIf { it.isNotEmpty() }
+
+            val col = userDoc(uid).collection("investment_entries")
+            if (id.isNullOrBlank()) {
+                val docRef = col.document()
+                path = docRef.path
+                val payload = mutableMapOf<String, Any>(
+                    "userId" to uid,
+                    "title" to cleanTitle,
+                    "assetClass" to assetClass.name,
+                    "entryType" to entryType.name,
+                    "amountCents" to amountCents,
+                    "currentValueCents" to currentValueCents,
+                    "dateEpochMillis" to dateEpochMillis,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (cleanNote != null) payload["note"] = cleanNote
+                docRef.set(payload).await()
+            } else {
+                val docRef = col.document(id)
+                path = docRef.path
+                docRef.update(
+                    mapOf(
+                        "title" to cleanTitle,
+                        "assetClass" to assetClass.name,
+                        "entryType" to entryType.name,
+                        "amountCents" to amountCents,
+                        "currentValueCents" to currentValueCents,
+                        "note" to cleanNote,
+                        "dateEpochMillis" to dateEpochMillis,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (id.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteInvestmentEntry(entryId: String): Result<Unit> {
+        var path = "users/unauthenticated/investment_entries/$entryId"
+        return try {
+            val uid = requireUserId()
+            require(entryId.isNotBlank()) { "Investment entry ID required" }
+            val docRef = userDoc(uid).collection("investment_entries").document(entryId)
+            path = docRef.path
+            docRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

@@ -109,6 +109,20 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidInvestmentEntry(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.assetClass is string && data.assetClass in ['EQUITIES', 'MUTUAL_FUNDS', 'FIXED_INCOME', 'COMMODITIES', 'REAL_ESTATE', 'RETIREMENT', 'CRYPTO', 'OTHER_ASSET'] &&
+        data.entryType is string && data.entryType in ['ASSET_BUY', 'EXPENSE_LINKED', 'DIVIDEND_GAIN', 'ASSET_SELL'] &&
+        data.amountCents is int && data.amountCents >= 1 && data.amountCents <= 100000000000 &&
+        data.currentValueCents is int && data.currentValueCents >= 0 && data.currentValueCents <= 100000000000 &&
+        (!('sourceExpenseId' in data) || data.sourceExpenseId == null || (data.sourceExpenseId is string && data.sourceExpenseId.size() >= 1 && data.sourceExpenseId.size() <= 128)) &&
+        (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 240)) &&
+        data.dateEpochMillis is int && data.dateEpochMillis > 0 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     // --- Collection Match Rules ---
 
     match /users/{userId} {
@@ -304,6 +318,41 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'amountCents', 'entryType', 'percentApplied',
               'sourceExpenseId', 'dateEpochMillis', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(entryId);
+      }
+
+      match /investment_entries/{entryId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(entryId);
+        allow list: if isOwner(userId) && isValidId(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(entryId) &&
+          incoming().keys().hasAll([
+            'userId', 'title', 'assetClass', 'entryType', 'amountCents',
+            'currentValueCents', 'dateEpochMillis', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'title', 'assetClass', 'entryType', 'amountCents',
+            'currentValueCents', 'sourceExpenseId', 'note', 'dateEpochMillis',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidInvestmentEntry(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(entryId) &&
+          isValidInvestmentEntry(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'assetClass', 'entryType', 'amountCents',
+              'currentValueCents', 'sourceExpenseId', 'note',
+              'dateEpochMillis', 'updatedAt'
             ])
           );
 

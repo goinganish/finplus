@@ -89,6 +89,7 @@ fun OverviewScreen(
     onAddIncomeClick: () -> Unit,
     onOpenOcrScanner: () -> Unit,
     onOpenSavingsTab: () -> Unit,
+    onOpenInvestmentsTab: () -> Unit,
     onOpenPurchaseAdvisor: () -> Unit,
     onOpenDailyReport: () -> Unit,
     onOpenBudgetPlanner: () -> Unit,
@@ -203,7 +204,7 @@ fun OverviewScreen(
             HeroCashflowCard(
                 monthlyIncomeCents = state.monthlyPlannedIncomeCents,
                 monthlySpentCents = state.monthlyTotalSpentCents,
-                monthlyAutoSavedCents = state.monthlyAutoSavedCents,
+                monthlyReservedWealthCents = state.monthlyAutoSavedCents + state.investmentSummary.monthlyDirectAssetBuysCents,
                 remainingCents = state.monthlyRemainingCents,
                 safeToSpendTodayCents = state.savingsIntelligence.safeToSpendTodayCents,
                 todaySpentCents = state.dailyDigest.todaySpentCents,
@@ -250,70 +251,157 @@ fun OverviewScreen(
             }
         }
 
-        // Savings Account Vault Summary Strip (taps straight into Savings tab)
+        // Dual Wealth & Assets Strip (Savings Account + Investments IFRS Assets)
         item {
-            Surface(
-                onClick = onOpenSavingsTab,
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("overview_savings_vault_strip")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
+                Surface(
+                    onClick = onOpenSavingsTab,
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        .weight(1f)
+                        .testTag("overview_savings_vault_strip")
                 ) {
-                    Box(
+                    Column(
                         modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Savings,
-                            contentDescription = "Savings Account",
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Savings,
+                                    contentDescription = "Savings Account",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                         Text(
-                            text = "Savings Account",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            text = "Savings Vault",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = FinanceAnalytics.formatCompactCurrency(state.savingsAccountBalanceCents, symbol),
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = if (state.settings.autoSaveEnabled) {
-                                "${state.settings.autoSavePercent}% auto-save ON • +${FinanceAnalytics.formatCompactCurrency(state.monthlyAutoSavedCents, symbol)} this month"
+                                "${state.settings.autoSavePercent}% auto-save ON"
                             } else {
-                                "Auto-save paused • Tap to manage rules"
+                                "Auto-save paused"
                             },
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Text(
-                        text = FinanceAnalytics.formatCurrency(state.savingsAccountBalanceCents, symbol),
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
+                }
+
+                val invSummary = state.investmentSummary
+                Surface(
+                    onClick = onOpenInvestmentsTab,
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("overview_investments_strip")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF4F46E5).copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.TrendingUp,
+                                    contentDescription = "Investments Account",
+                                    tint = Color(0xFF4F46E5),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = "Investments",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = FinanceAnalytics.formatCompactCurrency(invSummary.totalFairValueCents, symbol),
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = Color(0xFF4F46E5),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = when {
+                                invSummary.totalCostBasisCents > 0L -> {
+                                    val sign = if (invSummary.roiPercent >= 0f) "+" else ""
+                                    "IFRS • ${sign}${invSummary.roiPercent.roundToInt()}% ROI"
+                                }
+                                else -> "IFRS Asset Account"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (invSummary.unrealizedGainCents < 0L) CoralDanger else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -520,14 +608,14 @@ fun OverviewScreen(
 private fun HeroCashflowCard(
     monthlyIncomeCents: Long,
     monthlySpentCents: Long,
-    monthlyAutoSavedCents: Long,
+    monthlyReservedWealthCents: Long,
     remainingCents: Long,
     safeToSpendTodayCents: Long,
     todaySpentCents: Long,
     currencySymbol: String
 ) {
     val spendRatio = if (monthlyIncomeCents > 0L) {
-        ((monthlySpentCents + monthlyAutoSavedCents).toFloat() / monthlyIncomeCents.toFloat()).coerceIn(0f, 1.2f)
+        ((monthlySpentCents + monthlyReservedWealthCents).toFloat() / monthlyIncomeCents.toFloat()).coerceIn(0f, 1.2f)
     } else 0f
 
     Box(
@@ -628,8 +716,8 @@ private fun HeroCashflowCard(
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = if (monthlyAutoSavedCents > 0L) {
-                                "Spent (+${FinanceAnalytics.formatCompactCurrency(monthlyAutoSavedCents, currencySymbol)} saved)"
+                            text = if (monthlyReservedWealthCents > 0L) {
+                                "Spent (+${FinanceAnalytics.formatCompactCurrency(monthlyReservedWealthCents, currencySymbol)} saved/inv)"
                             } else {
                                 "Spent This Month"
                             },

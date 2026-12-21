@@ -53,6 +53,7 @@ test("Unauthenticated users cannot read or write any user finance collection", a
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("expenses").get());
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("smart_rules").get());
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("savings_entries").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("investment_entries").get());
 
   await assertFails(
     unauthDb.collection("users").doc(ALICE_UID).collection("expenses").doc("exp_1").set({
@@ -544,4 +545,92 @@ test("Owner can create, update, list, and delete savings entries with strict bou
 
   await assertSucceeds(savingsRef.doc("auto_exp_1").delete());
   await assertSucceeds(savingsRef.doc("manual_1").delete());
+});
+
+// --- 8. Investment Asset Account Entries CRUD, Validation & Cross-User Isolation ---
+test("Owner can manage IFRS investment entries while cross-user and invalid payloads fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate(10000);
+  const invRef = aliceDb.collection("users").doc(ALICE_UID).collection("investment_entries");
+
+  // Direct Asset Buy (IAS 7 Investing Cash Flow)
+  await assertSucceeds(
+    invRef.doc("inv_etf_1").set({
+      userId: ALICE_UID,
+      title: "VOO S&P 500 ETF",
+      assetClass: "EQUITIES",
+      entryType: "ASSET_BUY",
+      amountCents: 50000,
+      currentValueCents: 50000,
+      note: "Monthly index purchase",
+      dateEpochMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Capitalized Expense-Linked Investment
+  await assertSucceeds(
+    invRef.doc("inv_exp_42").set({
+      userId: ALICE_UID,
+      title: "NIBL SIP Mutual Fund",
+      assetClass: "MUTUAL_FUNDS",
+      entryType: "EXPENSE_LINKED",
+      amountCents: 15000,
+      currentValueCents: 15000,
+      sourceExpenseId: "exp_42",
+      dateEpochMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Mark-to-Market Fair Value update (IFRS 9)
+  await assertSucceeds(
+    invRef.doc("inv_etf_1").update({
+      currentValueCents: 56250,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  await assertSucceeds(invRef.get());
+
+  // Cross-user read/write/delete denied
+  const aliceInvAsBob = bobDb.collection("users").doc(ALICE_UID).collection("investment_entries");
+  await assertFails(aliceInvAsBob.get());
+  await assertFails(aliceInvAsBob.doc("inv_etf_1").get());
+  await assertFails(
+    aliceInvAsBob.doc("inv_etf_1").update({
+      currentValueCents: 0,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(aliceInvAsBob.doc("inv_etf_1").delete());
+
+  // Invalid assetClass rejected
+  await assertFails(
+    invRef.doc("inv_bad_class").set({
+      userId: ALICE_UID,
+      title: "Unknown",
+      assetClass: "MEME_COIN",
+      entryType: "ASSET_BUY",
+      amountCents: 1000,
+      currentValueCents: 1000,
+      dateEpochMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Negative currentValueCents rejected
+  await assertFails(
+    invRef.doc("inv_etf_1").update({
+      currentValueCents: -100,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  await assertSucceeds(invRef.doc("inv_etf_1").delete());
+  await assertSucceeds(invRef.doc("inv_exp_42").delete());
 });

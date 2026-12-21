@@ -148,6 +148,81 @@ data class SavingsEntry(
     }
 }
 
+enum class InvestmentAssetClass(
+    val label: String,
+    val ifrsTag: String,
+    val colorHex: Long
+) {
+    EQUITIES("Stocks & ETFs", "IFRS 9 Equity", 0xFF6366F1L),
+    MUTUAL_FUNDS("Mutual Funds / SIP", "Managed Fund", 0xFF0EA5E9L),
+    FIXED_INCOME("Bonds & FD", "Amortized Cost", 0xFF10B981L),
+    COMMODITIES("Gold & Commodities", "Commodity Asset", 0xFFF59E0BL),
+    REAL_ESTATE("Real Estate / REIT", "IAS 40 Property", 0xFFEC4899L),
+    RETIREMENT("Retirement / Pension", "Long-Term Fund", 0xFF8B5CF6L),
+    CRYPTO("Digital Assets", "Intangible Asset", 0xFF06B6D4L),
+    OTHER_ASSET("Other Asset", "Financial Asset", 0xFF14B8A6L);
+
+    companion object {
+        fun safeFrom(raw: String?): InvestmentAssetClass =
+            entries.firstOrNull { it.name == raw } ?: EQUITIES
+    }
+}
+
+enum class InvestmentEntryType(
+    val label: String,
+    val accountingBadge: String
+) {
+    ASSET_BUY("Asset Purchase", "Asset • IAS 7"),
+    EXPENSE_LINKED("Invested via Expense", "Capitalized Expense"),
+    DIVIDEND_GAIN("Dividend / Yield", "Return • IFRS 9"),
+    ASSET_SELL("Asset Disposal", "Disposal • IAS 7");
+
+    companion object {
+        fun safeFrom(raw: String?): InvestmentEntryType =
+            entries.firstOrNull { it.name == raw } ?: ASSET_BUY
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class InvestmentEntry(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val title: String = "",
+    val assetClass: String = InvestmentAssetClass.EQUITIES.name,
+    val entryType: String = InvestmentEntryType.ASSET_BUY.name,
+    val amountCents: Long = 0L,
+    val currentValueCents: Long = 0L,
+    val sourceExpenseId: String? = null,
+    val note: String? = null,
+    val dateEpochMillis: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun assetClassEnum(): InvestmentAssetClass = InvestmentAssetClass.safeFrom(assetClass)
+
+    fun entryTypeEnum(): InvestmentEntryType = InvestmentEntryType.safeFrom(entryType)
+
+    fun signedCostBasisCents(): Long = when (entryTypeEnum()) {
+        InvestmentEntryType.ASSET_BUY, InvestmentEntryType.EXPENSE_LINKED -> amountCents
+        InvestmentEntryType.DIVIDEND_GAIN -> 0L
+        InvestmentEntryType.ASSET_SELL -> -amountCents
+    }
+
+    fun signedFairValueCents(): Long = when (entryTypeEnum()) {
+        InvestmentEntryType.ASSET_BUY, InvestmentEntryType.EXPENSE_LINKED, InvestmentEntryType.DIVIDEND_GAIN ->
+            currentValueCents
+        InvestmentEntryType.ASSET_SELL -> -currentValueCents
+    }
+
+    fun unrealizedGainCents(): Long = when (entryTypeEnum()) {
+        InvestmentEntryType.ASSET_BUY, InvestmentEntryType.EXPENSE_LINKED ->
+            currentValueCents - amountCents
+        InvestmentEntryType.DIVIDEND_GAIN -> currentValueCents
+        InvestmentEntryType.ASSET_SELL -> 0L
+    }
+}
+
 data class DefaultCategorySeed(
     val id: String,
     val name: String,
@@ -159,13 +234,14 @@ data class DefaultCategorySeed(
 
 object DefaultFinanceData {
     val defaultCategories: List<DefaultCategorySeed> = listOf(
-        DefaultCategorySeed("cat_housing", "Housing", "home", 0xFF0B6E4FL, 30L, 0L),
+        DefaultCategorySeed("cat_housing", "Housing", "home", 0xFF0B6E4FL, 25L, 0L),
         DefaultCategorySeed("cat_food", "Food & Dining", "restaurant", 0xFFF59E0BL, 15L, 1L),
         DefaultCategorySeed("cat_transport", "Transport", "directions_car", 0xFF2563EBL, 10L, 2L),
         DefaultCategorySeed("cat_utilities", "Utilities", "bolt", 0xFF8B5CF6L, 10L, 3L),
-        DefaultCategorySeed("cat_shopping", "Shopping", "shopping_bag", 0xFFEC4899L, 10L, 4L),
-        DefaultCategorySeed("cat_entertainment", "Entertainment", "movie", 0xFF06B6D4L, 8L, 5L),
-        DefaultCategorySeed("cat_health", "Health", "favorite", 0xFFEF4444L, 7L, 6L),
-        DefaultCategorySeed("cat_savings", "Savings", "savings", 0xFF10B981L, 10L, 7L)
+        DefaultCategorySeed("cat_shopping", "Shopping", "shopping_bag", 0xFFEC4899L, 8L, 4L),
+        DefaultCategorySeed("cat_entertainment", "Entertainment", "movie", 0xFF06B6D4L, 6L, 5L),
+        DefaultCategorySeed("cat_health", "Health", "favorite", 0xFFEF4444L, 6L, 6L),
+        DefaultCategorySeed("cat_savings", "Savings", "savings", 0xFF10B981L, 10L, 7L),
+        DefaultCategorySeed("cat_investments", "Investments", "trending_up", 0xFF6366F1L, 10L, 8L)
     )
 }

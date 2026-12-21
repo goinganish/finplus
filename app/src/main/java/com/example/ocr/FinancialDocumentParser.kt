@@ -2,7 +2,9 @@ package com.example.ocr
 
 import com.example.data.SmartCategorizer
 import com.example.data.model.BudgetCategory
+import com.example.data.model.InvestmentAssetClass
 import com.example.data.model.SmartRule
+import com.example.domain.FinanceAnalytics
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.roundToLong
@@ -16,7 +18,8 @@ enum class OcrSourceType(val label: String) {
 enum class OcrRecordType(val label: String) {
     EXPENSE("Expense"),
     INCOME("Income"),
-    SAVINGS_DEPOSIT("Savings")
+    SAVINGS_DEPOSIT("Savings"),
+    INVESTMENT("Invest")
 }
 
 data class ParsedFinancialDocument(
@@ -29,6 +32,7 @@ data class ParsedFinancialDocument(
     val dateDetected: Boolean,
     val suggestedCategoryId: String?,
     val suggestedCategoryName: String?,
+    val suggestedAssetClass: InvestmentAssetClass? = null,
     val detectedSignals: List<String>,
     val confidenceLabel: String
 )
@@ -72,9 +76,17 @@ object FinancialDocumentParser {
         "freelance payout", "direct deposit", "salary credit", "income"
     )
 
+    private val investmentKeywords = listOf(
+        "contract note", "brokerage", "trade confirmation", "share purchase", "equity buy",
+        "sip installment", "systematic investment", "mutual fund", "etf", "index fund",
+        "units allotted", "allotment", "folio no", "demat", "meroshare", "nepse",
+        "fixed deposit", "term deposit", "bond", "treasury", "debenture",
+        "sovereign gold", "gold etf", "reit", "401k", "roth ira", "nps contribution",
+        "cryptocurrency", "bitcoin", "ethereum"
+    )
+
     private val savingsKeywords = listOf(
-        "savings deposit", "saving deposit", "fixed deposit", "term deposit",
-        "recurring deposit", "mutual fund", "sip installment", "emergency fund",
+        "savings deposit", "saving deposit", "recurring deposit", "emergency fund",
         "transferred to savings", "savings account deposit", "vault deposit", "piggy"
     )
 
@@ -142,6 +154,7 @@ object FinancialDocumentParser {
 
         var suggestedCatId: String? = null
         var suggestedCatName: String? = null
+        var suggestedAssetClass: InvestmentAssetClass? = null
         if (recordType == OcrRecordType.EXPENSE && categories.isNotEmpty()) {
             val suggestion = SmartCategorizer.suggestCategory(
                 description = "$title ${cleanedLines.take(8).joinToString(" ")}",
@@ -153,6 +166,9 @@ object FinancialDocumentParser {
                 suggestedCatName = suggestion.category.name
                 signals += "Category: ${suggestion.category.name}"
             }
+        } else if (recordType == OcrRecordType.INVESTMENT) {
+            suggestedAssetClass = FinanceAnalytics.inferInvestmentAssetClass("$title $fullLower")
+            signals += "Asset Class: ${suggestedAssetClass.label}"
         }
 
         val confidence = when {
@@ -172,6 +188,7 @@ object FinancialDocumentParser {
             dateDetected = dateDetected,
             suggestedCategoryId = suggestedCatId,
             suggestedCategoryName = suggestedCatName,
+            suggestedAssetClass = suggestedAssetClass,
             detectedSignals = signals.distinct().take(4),
             confidenceLabel = confidence
         )
@@ -317,6 +334,11 @@ object FinancialDocumentParser {
     }
 
     private fun classifyRecordType(fullLower: String): Pair<OcrRecordType, String> {
+        val investHit = investmentKeywords.firstOrNull { fullLower.contains(it) }
+        if (investHit != null) {
+            return OcrRecordType.INVESTMENT to "Fits Investments (\"$investHit\")"
+        }
+
         val savingsHit = savingsKeywords.firstOrNull { fullLower.contains(it) }
         if (savingsHit != null) {
             return OcrRecordType.SAVINGS_DEPOSIT to "Fits Savings (\"$savingsHit\")"
@@ -356,6 +378,7 @@ object FinancialDocumentParser {
         return when (recordType) {
             OcrRecordType.INCOME -> "Scanned Income"
             OcrRecordType.SAVINGS_DEPOSIT -> "Scanned Savings Deposit"
+            OcrRecordType.INVESTMENT -> "Scanned Investment"
             OcrRecordType.EXPENSE -> "Scanned Receipt"
         }
     }

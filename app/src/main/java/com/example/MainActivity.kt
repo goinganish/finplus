@@ -88,6 +88,7 @@ import com.example.data.SavingsWinsStore
 import com.example.data.model.BudgetCategory
 import com.example.data.model.ExpenseEntry
 import com.example.data.model.IncomeEntry
+import com.example.data.model.InvestmentEntryType
 import com.example.data.model.SavingsEntryType
 import com.example.data.model.UiState
 import com.example.domain.FinanceAnalytics
@@ -386,6 +387,7 @@ private fun AuthenticatedFinPulseApp(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var activeTab by rememberSaveable { mutableStateOf(FinPulseTab.OVERVIEW) }
+    var savingsVaultSubTab by rememberSaveable { mutableStateOf(0) }
     var showExpenseSheet by remember { mutableStateOf(false) }
     var editingExpense by remember { mutableStateOf<ExpenseEntry?>(null) }
     var presetCategoryId by remember { mutableStateOf<String?>(null) }
@@ -688,7 +690,14 @@ private fun AuthenticatedFinPulseApp(
                                                     showIncomeSheet = true
                                                 },
                                                 onOpenOcrScanner = { showOcrSheet = true },
-                                                onOpenSavingsTab = { activeTab = FinPulseTab.SAVINGS },
+                                                onOpenSavingsTab = {
+                                                    savingsVaultSubTab = 0
+                                                    activeTab = FinPulseTab.SAVINGS
+                                                },
+                                                onOpenInvestmentsTab = {
+                                                    savingsVaultSubTab = 1
+                                                    activeTab = FinPulseTab.SAVINGS
+                                                },
                                                 onOpenPurchaseAdvisor = { showPurchaseAdvisorSheet = true },
                                                 onOpenDailyReport = { showDailyReportSheet = true },
                                                 onOpenBudgetPlanner = { activeTab = FinPulseTab.BUDGET },
@@ -703,6 +712,8 @@ private fun AuthenticatedFinPulseApp(
 
                                             FinPulseTab.SAVINGS -> SavingsAccountScreen(
                                                 state = data,
+                                                selectedSubTab = savingsVaultSubTab,
+                                                onSelectSubTab = { savingsVaultSubTab = it },
                                                 onUpdateAutoSaveRule = { enabled, percent ->
                                                     viewModel.updateSettings(
                                                         autoSaveEnabled = enabled,
@@ -717,6 +728,8 @@ private fun AuthenticatedFinPulseApp(
                                                     )
                                                 },
                                                 onDeleteSavingsEntry = viewModel::deleteSavingsEntry,
+                                                onSaveInvestment = viewModel::saveInvestmentEntry,
+                                                onDeleteInvestment = viewModel::deleteInvestmentEntry,
                                                 onOpenOcrScanner = { showOcrSheet = true }
                                             )
 
@@ -905,7 +918,17 @@ private fun AuthenticatedFinPulseApp(
             autoSavePercent = successData.settings.autoSavePercent,
             onOpenOcrScan = { showOcrSheet = true },
             suggestCategory = viewModel::suggestCategoryFor,
-            onSave = viewModel::saveExpense,
+            onSave = { id, title, cents, category, dateMillis, note, autoCat ->
+                viewModel.saveExpense(
+                    id = id,
+                    title = title,
+                    amountCents = cents,
+                    category = category,
+                    dateEpochMillis = dateMillis,
+                    note = note,
+                    autoCategorized = autoCat
+                )
+            },
             onDelete = viewModel::deleteExpense,
             onDismiss = {
                 showExpenseSheet = false
@@ -992,6 +1015,19 @@ private fun AuthenticatedFinPulseApp(
                     amountCents = amountCents,
                     entryType = SavingsEntryType.MANUAL_DEPOSIT,
                     dateEpochMillis = dateMillis
+                )
+            },
+            onSaveInvestment = { title, amountCents, assetClass, dateMillis, note, recordAsExpense ->
+                viewModel.saveInvestmentEntry(
+                    id = null,
+                    title = title,
+                    assetClass = assetClass,
+                    entryType = InvestmentEntryType.ASSET_BUY,
+                    amountCents = amountCents,
+                    currentValueCents = amountCents,
+                    dateEpochMillis = dateMillis,
+                    note = note,
+                    recordAsExpense = recordAsExpense
                 )
             },
             onDismiss = { showOcrSheet = false }

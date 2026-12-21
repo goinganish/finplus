@@ -3,6 +3,9 @@ package com.example.domain
 import com.example.data.model.BudgetCategory
 import com.example.data.model.ExpenseEntry
 import com.example.data.model.IncomeEntry
+import com.example.data.model.InvestmentAssetClass
+import com.example.data.model.InvestmentEntry
+import com.example.data.model.InvestmentEntryType
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -126,6 +129,26 @@ data class PurchaseEvaluation(
     val daysOfSafeSpendConsumed: Float,
     val projectedSavingsBeforeCents: Long,
     val projectedSavingsAfterCents: Long
+)
+
+data class AssetClassAllocation(
+    val assetClass: InvestmentAssetClass,
+    val fairValueCents: Long,
+    val costBasisCents: Long,
+    val sharePercent: Float
+)
+
+data class InvestmentPortfolioSummary(
+    val totalFairValueCents: Long,
+    val totalCostBasisCents: Long,
+    val unrealizedGainCents: Long,
+    val totalDividendsCents: Long,
+    val roiPercent: Float,
+    val monthlyDirectAssetBuysCents: Long,
+    val monthlyExpenseLinkedInvestCents: Long,
+    val monthlyTotalInvestedCents: Long,
+    val monthlyDisposalsCents: Long,
+    val allocations: List<AssetClassAllocation>
 )
 
 object FinanceAnalytics {
@@ -439,13 +462,105 @@ object FinanceAnalytics {
         )
     }
 
+    fun isInvestmentCategory(category: BudgetCategory): Boolean {
+        val lower = category.name.lowercase(Locale.US)
+        return category.id == "cat_investments" ||
+            category.iconKey == "trending_up" ||
+            lower.contains("invest") ||
+            lower.contains("asset") ||
+            lower.contains("stock") ||
+            lower.contains("equity") ||
+            lower.contains("etf") ||
+            lower.contains("mutual") ||
+            lower.contains("sip") ||
+            lower.contains("portfolio") ||
+            lower.contains("crypto") ||
+            lower.contains("retirement")
+    }
+
     fun isSavingsCategory(category: BudgetCategory): Boolean {
         val lower = category.name.lowercase(Locale.US)
         return category.iconKey == "savings" ||
             lower.contains("saving") ||
-            lower.contains("invest") ||
             lower.contains("emergency") ||
-            lower.contains("reserve")
+            lower.contains("reserve") ||
+            isInvestmentCategory(category)
+    }
+
+    fun inferInvestmentAssetClass(text: String): InvestmentAssetClass {
+        val lower = text.lowercase(Locale.US)
+        return when {
+            listOf("sip", "mutual fund", "index fund", "unit trust", "nav").any { lower.contains(it) } ->
+                InvestmentAssetClass.MUTUAL_FUNDS
+            listOf("bond", "fixed deposit", "term deposit", "debenture", "treasury", "t-bill", "fd ", "cd ").any { lower.contains(it) } ->
+                InvestmentAssetClass.FIXED_INCOME
+            listOf("gold", "silver", "commodity", "bullion", "sovereign gold").any { lower.contains(it) } ->
+                InvestmentAssetClass.COMMODITIES
+            listOf("real estate", "reit", "property", "land", "rental asset").any { lower.contains(it) } ->
+                InvestmentAssetClass.REAL_ESTATE
+            listOf("401k", "ira", "roth", "nps", "pension", "provident", "epf", "ppf", "cit", "ssf", "retirement").any { lower.contains(it) } ->
+                InvestmentAssetClass.RETIREMENT
+            listOf("crypto", "bitcoin", "btc", "eth", "ethereum", "solana", "usdt").any { lower.contains(it) } ->
+                InvestmentAssetClass.CRYPTO
+            listOf("stock", "share", "etf", "voo", "spy", "qqq", "nasdaq", "nyse", "nepse", "meroshare", "demat", "equity", "broker").any { lower.contains(it) } ->
+                InvestmentAssetClass.EQUITIES
+            else -> InvestmentAssetClass.EQUITIES
+        }
+    }
+
+    fun computeInvestmentSummary(
+        entries: List<InvestmentEntry>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): InvestmentPortfolioSummary {
+        val (monthStart, monthEnd) = currentMonthBounds(nowMillis)
+        val totalFairValue = entries.sumOf { it.signedFairValueCents() }.coerceAtLeast(0L)
+        val totalCostBasis = entries.sumOf { it.signedCostBasisCents() }.coerceAtLeast(0L)
+        val totalDividends = entries
+            .filter { it.entryTypeEnum() == InvestmentEntryType.DIVIDEND_GAIN }
+            .sumOf { it.currentValueCents }
+        val unrealizedGain = totalFairValue - totalCostBasis
+        val roiPercent = if (totalCostBasis > 0L) {
+            (unrealizedGain.toFloat() / totalCostBasis.toFloat()) * 100f
+        } else 0f
+
+        val monthEntries = entries.filter { it.dateEpochMillis in monthStart..monthEnd }
+        val monthlyDirectBuys = monthEntries
+            .filter { it.entryTypeEnum() == InvestmentEntryType.ASSET_BUY }
+            .sumOf { it.amountCents }
+        val monthlyExpenseLinked = monthEntries
+            .filter { it.entryTypeEnum() == InvestmentEntryType.EXPENSE_LINKED }
+            .sumOf { it.amountCents }
+        val monthlyDisposals = monthEntries
+            .filter { it.entryTypeEnum() == InvestmentEntryType.ASSET_SELL }
+            .sumOf { it.currentValueCents }
+
+        val byClass = entries.groupBy { it.assetClassEnum() }
+            .mapNotNull { (assetClass, list) ->
+                val fair = list.sumOf { it.signedFairValueCents() }.coerceAtLeast(0L)
+                val cost = list.sumOf { it.signedCostBasisCents() }.coerceAtLeast(0L)
+                if (fair <= 0L && cost <= 0L) return@mapNotNull null
+                val share = if (totalFairValue > 0L) (fair.toFloat() / totalFairValue.toFloat()) * 100f else 0f
+                AssetClassAllocation(
+                    assetClass = assetClass,
+                    fairValueCents = fair,
+                    costBasisCents = cost,
+                    sharePercent = share
+                )
+            }
+            .sortedByDescending { it.fairValueCents }
+
+        return InvestmentPortfolioSummary(
+            totalFairValueCents = totalFairValue,
+            totalCostBasisCents = totalCostBasis,
+            unrealizedGainCents = unrealizedGain,
+            totalDividendsCents = totalDividends,
+            roiPercent = roiPercent,
+            monthlyDirectAssetBuysCents = monthlyDirectBuys,
+            monthlyExpenseLinkedInvestCents = monthlyExpenseLinked,
+            monthlyTotalInvestedCents = monthlyDirectBuys + monthlyExpenseLinked,
+            monthlyDisposalsCents = monthlyDisposals,
+            allocations = byClass
+        )
     }
 
     fun computeAutoSaveCents(
@@ -469,6 +584,7 @@ object FinanceAnalytics {
         alertThresholdPercent: Long,
         currencySymbol: String,
         monthlyAutoSavedCents: Long = 0L,
+        monthlyDirectAssetBuysCents: Long = 0L,
         nowMillis: Long = System.currentTimeMillis()
     ): SavingsIntelligence {
         val monthlyIncome = computeMonthlyPlannedIncomeCents(incomes, nowMillis)
@@ -479,7 +595,7 @@ object FinanceAnalytics {
         val monthExpenses = expenses.filter { it.dateEpochMillis in monthStart..monthEnd }
         val savingsCatIds = categories.filter { isSavingsCategory(it) }.map { it.id }.toSet()
 
-        // Non-savings spending counts against spendable budget; transfers into savings categories stay savings
+        // Non-savings/non-investment spending counts against spendable budget; transfers into savings/investments build wealth
         val spendingExpenses = monthExpenses.filter { it.categoryId !in savingsCatIds }
         val monthlySpentAll = monthExpenses.sumOf { it.amountCents }
         val monthlySpendingExclSavings = spendingExpenses.sumOf { it.amountCents }
@@ -492,13 +608,13 @@ object FinanceAnalytics {
         val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH).coerceAtLeast(28)
         val daysRemainingIncludingToday = (daysInMonth - dayOfMonth + 1).coerceAtLeast(1)
 
-        // Planned savings = explicit Savings/Invest categories + any unallocated % of income
+        // Planned wealth = explicit Savings + Investments categories + any unallocated % of income
         val savingsCatPercent = categories.filter { isSavingsCategory(it) }.sumOf { it.allocationPercent }
         val totalAllocPercent = categories.sumOf { it.allocationPercent }
         val unallocatedPercent = (100L - totalAllocPercent).coerceAtLeast(0L)
         val plannedSavingsPercent = (savingsCatPercent + unallocatedPercent).coerceIn(0L, 100L)
         val plannedSavingsTarget = ((monthlyIncome * plannedSavingsPercent) / 100.0).toLong()
-        val spendableMonthlyBudget = (monthlyIncome - plannedSavingsTarget - monthlyAutoSavedCents).coerceAtLeast(0L)
+        val spendableMonthlyBudget = (monthlyIncome - plannedSavingsTarget - monthlyAutoSavedCents - monthlyDirectAssetBuysCents).coerceAtLeast(0L)
 
         // Dynamic Safe-to-Spend Today: remaining spendable budget before today divided across remaining days, minus today's spend
         val spentBeforeToday = (monthlySpendingExclSavings - todaySpending).coerceAtLeast(0L)

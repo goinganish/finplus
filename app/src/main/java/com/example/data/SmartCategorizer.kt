@@ -63,9 +63,15 @@ object SmartCategorizer {
             "pilates", "therapy", "vitamins", "dental", "optical"
         ),
         "savings" to listOf(
-            "savings", "invest", "investment", "etf", "index", "401k", "ira",
-            "vanguard", "fidelity", "robinhood", "transfer", "emergency fund",
-            "deposit", "vault"
+            "savings", "emergency fund", "vault", "piggy", "reserve", "rainy day"
+        ),
+        "trending_up" to listOf(
+            "invest", "investment", "stock", "stocks", "share", "shares", "equity",
+            "etf", "index fund", "mutual fund", "sip", "bond", "debenture",
+            "fixed deposit", "term deposit", "treasury", "gold", "silver", "reit",
+            "real estate", "crypto", "bitcoin", "ethereum", "401k", "ira", "nps",
+            "pension", "provident", "vanguard", "fidelity", "robinhood", "schwab",
+            "broker", "demat", "meroshare", "nepse", "dividend", "portfolio", "asset"
         )
     )
 
