@@ -111,20 +111,27 @@ import com.example.ui.sheets.OcrScanReviewSheet
 import com.example.ui.sheets.PurchaseAdvisorSheet
 import com.example.security.PrivacyPreferences
 import com.example.ui.theme.FinPulseTheme
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.LinearProgressIndicator
 import com.example.update.AppUpdateManager
 import com.example.update.GitHubReleaseInfo
 import com.example.update.UpdateCheckState
+import com.example.update.UpdateInstallState
 import com.example.widget.FinPulseWidgetProvider
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Calendar
+import kotlin.math.roundToInt
 
 data class LaunchAction(
     val openQuickAdd: Boolean = false,
@@ -412,7 +419,125 @@ private fun AuthenticatedFinPulseApp(
     var autoCheckUpdates by remember { mutableStateOf(AppUpdateManager.isAutoCheckEnabled(context)) }
     var hasGitHubToken by remember { mutableStateOf(AppUpdateManager.getGitHubToken(context).isNotBlank()) }
     var updateCheckState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
+    var updateInstallState by remember { mutableStateOf<UpdateInstallState>(UpdateInstallState.Idle) }
+    var updateDownloadJob by remember { mutableStateOf<Job?>(null) }
     var updatePromptRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
+
+    fun triggerInstallerOrRequestPermission(release: GitHubReleaseInfo, apkPath: String) {
+        val apkFile = File(apkPath)
+        if (!apkFile.exists()) {
+            updateInstallState = UpdateInstallState.Error(
+                release = release,
+                message = "Downloaded APK was cleared by the system. Tap Retry to download again."
+            )
+            return
+        }
+        if (AppUpdateManager.canInstallPackages(context)) {
+            updateInstallState = UpdateInstallState.ReadyToInstall(release, apkPath)
+            AppUpdateManager.launchApkInstaller(context, apkFile).fold(
+                onSuccess = {
+                    viewModel.showMessage("Opening Android installer for ${release.releaseTitle}...")
+                },
+                onFailure = { err ->
+                    updateInstallState = UpdateInstallState.Error(
+                        release = release,
+                        message = err.localizedMessage ?: "Could not launch Android installer."
+                    )
+                }
+            )
+        } else {
+            updateInstallState = UpdateInstallState.NeedsInstallPermission(release, apkPath)
+        }
+    }
+
+    val installPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        val currentInstall = updateInstallState
+        if (currentInstall is UpdateInstallState.NeedsInstallPermission) {
+            if (AppUpdateManager.canInstallPackages(context)) {
+                triggerInstallerOrRequestPermission(currentInstall.release, currentInstall.apkFilePath)
+            } else {
+                viewModel.showMessage("Allow 'Install unknown apps' for FinPulse to install updates in-app")
+            }
+        }
+    }
+
+    fun requestInstallPermissionAndContinue(release: GitHubReleaseInfo, apkPath: String) {
+        if (AppUpdateManager.canInstallPackages(context)) {
+            triggerInstallerOrRequestPermission(release, apkPath)
+            return
+        }
+        val intent = AppUpdateManager.buildInstallPermissionIntent(context)
+        if (intent != null) {
+            updateInstallState = UpdateInstallState.NeedsInstallPermission(release, apkPath)
+            runCatching { installPermissionLauncher.launch(intent) }.onFailure {
+                viewModel.showMessage("Open Android Settings -> Apps -> FinPulse -> Install unknown apps")
+            }
+        } else {
+            triggerInstallerOrRequestPermission(release, apkPath)
+        }
+    }
+
+    fun startInAppUpdateInstall(release: GitHubReleaseInfo) {
+        val existingReady = updateInstallState
+        if (existingReady is UpdateInstallState.ReadyToInstall &&
+            existingReady.release.releaseIdentifier == release.releaseIdentifier &&
+            File(existingReady.apkFilePath).exists()
+        ) {
+            triggerInstallerOrRequestPermission(release, existingReady.apkFilePath)
+            return
+        }
+        updateDownloadJob?.cancel()
+        updateInstallState = UpdateInstallState.Downloading(
+            release = release,
+            downloadedBytes = 0L,
+            totalBytes = release.assetSizeBytes
+        )
+        updateDownloadJob = scope.launch {
+            try {
+                val result = AppUpdateManager.downloadUpdateApk(
+                    context = context,
+                    release = release,
+                    onProgress = { downloaded, total ->
+                        updateInstallState = UpdateInstallState.Downloading(
+                            release = release,
+                            downloadedBytes = downloaded,
+                            totalBytes = total
+                        )
+                    }
+                )
+                result.fold(
+                    onSuccess = { apkFile ->
+                        triggerInstallerOrRequestPermission(release, apkFile.absolutePath)
+                    },
+                    onFailure = { err ->
+                        updateInstallState = UpdateInstallState.Error(
+                            release = release,
+                            message = err.localizedMessage ?: "Failed to download update."
+                        )
+                    }
+                )
+            } catch (_: CancellationException) {
+                updateInstallState = UpdateInstallState.Idle
+            } finally {
+                updateDownloadJob = null
+            }
+        }
+    }
+
+    fun cancelInAppUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        updateInstallState = UpdateInstallState.Idle
+        viewModel.showMessage("Update download cancelled")
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            updateDownloadJob?.cancel()
+        }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, viewModel) {
@@ -779,6 +904,7 @@ private fun AuthenticatedFinPulseApp(
                                                 appLockEnabled = appLockEnabled,
                                                 isDeviceSecure = isDeviceSecure,
                                                 updateCheckState = updateCheckState,
+                                                updateInstallState = updateInstallState,
                                                 autoCheckUpdates = autoCheckUpdates,
                                                 hasGitHubToken = hasGitHubToken,
                                                 onToggleScreenPrivacy = { enabled ->
@@ -852,7 +978,19 @@ private fun AuthenticatedFinPulseApp(
                                                         }
                                                     }
                                                 },
-                                                onDownloadUpdate = { release ->
+                                                onInstallUpdateInApp = { release ->
+                                                    startInAppUpdateInstall(release)
+                                                },
+                                                onCancelUpdateDownload = {
+                                                    cancelInAppUpdateDownload()
+                                                },
+                                                onGrantInstallPermission = { release, apkPath ->
+                                                    requestInstallPermissionAndContinue(release, apkPath)
+                                                },
+                                                onLaunchReadyInstall = { release, apkPath ->
+                                                    triggerInstallerOrRequestPermission(release, apkPath)
+                                                },
+                                                onDownloadUpdateInBrowser = { release ->
                                                     val opened = AppUpdateManager.openDownloadInBrowser(context, release)
                                                     viewModel.showMessage(
                                                         if (opened) "Opening GitHub update download..."
@@ -1068,51 +1206,172 @@ private fun AuthenticatedFinPulseApp(
     }
 
     updatePromptRelease?.let { release ->
+        val dialogInstallState = updateInstallState
+        val isDownloadingThis = dialogInstallState is UpdateInstallState.Downloading &&
+            dialogInstallState.release.releaseIdentifier == release.releaseIdentifier
+        val needsPermThis = dialogInstallState is UpdateInstallState.NeedsInstallPermission &&
+            dialogInstallState.release.releaseIdentifier == release.releaseIdentifier
+        val isReadyThis = dialogInstallState is UpdateInstallState.ReadyToInstall &&
+            dialogInstallState.release.releaseIdentifier == release.releaseIdentifier
+        val errorThis = (dialogInstallState as? UpdateInstallState.Error)
+            ?.takeIf { it.release.releaseIdentifier == release.releaseIdentifier }
+
         AlertDialog(
-            onDismissRequest = { updatePromptRelease = null },
-            title = { Text("Update Available") },
+            onDismissRequest = {
+                if (!isDownloadingThis) {
+                    updatePromptRelease = null
+                }
+            },
+            title = {
+                Text(
+                    when {
+                        isDownloadingThis -> "Downloading Update"
+                        needsPermThis -> "Permission Required"
+                        isReadyThis -> "Ready to Install"
+                        else -> "Update Available"
+                    }
+                )
+            },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = "${release.releaseTitle} is available on GitHub.",
                         style = MaterialTheme.typography.titleSmall
                     )
+                    val metaLine = buildString {
+                        append("Published: ${release.publishedAtLabel}")
+                        if (release.assetSizeBytes > 0L) {
+                            append(" • ${AppUpdateManager.formatBytes(release.assetSizeBytes)}")
+                        }
+                    }
                     Text(
-                        text = "Published: ${release.publishedAtLabel}",
+                        text = metaLine,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Text(
-                        text = "Tap Download Update to open the latest APK in your browser and confirm installation.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    when {
+                        isDownloadingThis -> {
+                            val st = dialogInstallState as UpdateInstallState.Downloading
+                            val progress = st.progress
+                            if (progress != null) {
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("dialog_update_progress_bar")
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("dialog_update_progress_bar")
+                                )
+                            }
+                            val pctText = progress?.let { "${(it * 100f).roundToInt()}% • " }.orEmpty()
+                            val downloadedText = AppUpdateManager.formatBytes(st.downloadedBytes)
+                            val totalText = if (st.totalBytes > 0L) " / ${AppUpdateManager.formatBytes(st.totalBytes)}" else ""
+                            Text(
+                                text = "$pctText$downloadedText$totalText",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        needsPermThis -> {
+                            Text(
+                                text = "The APK is downloaded and verified. Tap Allow & Install, turn on \"Allow from this source\" for FinPulse, and the installer will open automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        isReadyThis -> {
+                            Text(
+                                text = "The update package has been verified. Tap Install Now to confirm the update in Android's installer.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        errorThis != null -> {
+                            Text(
+                                text = errorThis.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = "Tap Install Update to download, verify, and install the latest version right inside FinPulse.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        val opened = AppUpdateManager.openDownloadInBrowser(context, release)
-                        updatePromptRelease = null
-                        viewModel.showMessage(
-                            if (opened) "Opening GitHub update download..."
-                            else "Could not open browser for update link"
-                        )
-                    },
-                    modifier = Modifier.testTag("dialog_download_update_btn")
-                ) {
-                    Text("Download Update")
+                when {
+                    isDownloadingThis -> {
+                        TextButton(
+                            onClick = { cancelInAppUpdateDownload() },
+                            modifier = Modifier.testTag("dialog_cancel_download_btn")
+                        ) {
+                            Text("Cancel")
+                        }
+                    }
+                    needsPermThis -> {
+                        val st = dialogInstallState as UpdateInstallState.NeedsInstallPermission
+                        Button(
+                            onClick = { requestInstallPermissionAndContinue(st.release, st.apkFilePath) },
+                            modifier = Modifier.testTag("dialog_grant_install_perm_btn")
+                        ) {
+                            Text("Allow & Install")
+                        }
+                    }
+                    isReadyThis -> {
+                        val st = dialogInstallState as UpdateInstallState.ReadyToInstall
+                        Button(
+                            onClick = { triggerInstallerOrRequestPermission(st.release, st.apkFilePath) },
+                            modifier = Modifier.testTag("dialog_install_ready_btn")
+                        ) {
+                            Text("Install Now")
+                        }
+                    }
+                    else -> {
+                        Button(
+                            onClick = { startInAppUpdateInstall(release) },
+                            modifier = Modifier.testTag("dialog_download_update_btn")
+                        ) {
+                            Text(if (errorThis != null) "Retry Install" else "Install Update")
+                        }
+                    }
                 }
             },
             dismissButton = {
-                TextButton(
-                    onClick = {
-                        AppUpdateManager.dismissRelease(context, release.releaseIdentifier)
-                        updatePromptRelease = null
-                    },
-                    modifier = Modifier.testTag("dialog_dismiss_update_btn")
-                ) {
-                    Text("Later")
+                if (!isDownloadingThis) {
+                    if (errorThis != null) {
+                        TextButton(
+                            onClick = {
+                                val opened = AppUpdateManager.openDownloadInBrowser(context, release)
+                                updatePromptRelease = null
+                                viewModel.showMessage(
+                                    if (opened) "Opening GitHub update in browser..."
+                                    else "Could not open browser for update link"
+                                )
+                            },
+                            modifier = Modifier.testTag("dialog_fallback_browser_btn")
+                        ) {
+                            Text("Open Browser")
+                        }
+                    } else {
+                        TextButton(
+                            onClick = {
+                                AppUpdateManager.dismissRelease(context, release.releaseIdentifier)
+                                updatePromptRelease = null
+                            },
+                            modifier = Modifier.testTag("dialog_dismiss_update_btn")
+                        ) {
+                            Text("Later")
+                        }
+                    }
                 }
             }
         )

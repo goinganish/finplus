@@ -3,4 +3,7 @@
     <cache-path
         name="ocr_scans"
         path="ocr_scans/" />
+    <cache-path
+        name="app_updates"
+        path="app_updates/" />
 </paths>

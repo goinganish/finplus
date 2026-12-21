@@ -63,13 +63,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.InstallMobile
+import androidx.compose.material3.LinearProgressIndicator
 import com.example.BuildConfig
 import com.example.domain.FinanceAnalytics
 import com.example.ui.FinanceDashboardState
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.update.AppUpdateManager
 import com.example.update.GitHubReleaseInfo
 import com.example.update.UpdateCheckState
+import com.example.update.UpdateInstallState
 import com.example.widget.FinPulseWidgetProvider
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -82,6 +87,7 @@ fun SettingsScreen(
     appLockEnabled: Boolean,
     isDeviceSecure: Boolean,
     updateCheckState: UpdateCheckState,
+    updateInstallState: UpdateInstallState,
     autoCheckUpdates: Boolean,
     hasGitHubToken: Boolean,
     onToggleScreenPrivacy: (Boolean) -> Unit,
@@ -96,7 +102,11 @@ fun SettingsScreen(
     onSyncWidgetNow: () -> Unit,
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onManualCheckForUpdate: () -> Unit,
-    onDownloadUpdate: (GitHubReleaseInfo) -> Unit,
+    onInstallUpdateInApp: (GitHubReleaseInfo) -> Unit,
+    onCancelUpdateDownload: () -> Unit,
+    onGrantInstallPermission: (GitHubReleaseInfo, String) -> Unit,
+    onLaunchReadyInstall: (GitHubReleaseInfo, String) -> Unit,
+    onDownloadUpdateInBrowser: (GitHubReleaseInfo) -> Unit,
     onOpenReleasesPage: () -> Unit,
     onSaveGitHubToken: (String) -> Unit,
     onSignOut: () -> Unit
@@ -613,84 +623,216 @@ fun SettingsScreen(
                         )
                     }
 
-                    val statusText = when (updateCheckState) {
-                        UpdateCheckState.Idle -> "Source: GitHub (${BuildConfig.GITHUB_REPO})"
-                        UpdateCheckState.Checking -> "Checking GitHub for the latest release..."
-                        is UpdateCheckState.UpToDate -> "You're up to date (v${updateCheckState.currentVersionName})."
-                        is UpdateCheckState.UpdateAvailable ->
+                    val statusText = when {
+                        updateInstallState is UpdateInstallState.Downloading -> {
+                            val pct = updateInstallState.progress?.let { "${(it * 100f).roundToInt()}% • " }.orEmpty()
+                            val downloaded = AppUpdateManager.formatBytes(updateInstallState.downloadedBytes)
+                            val total = if (updateInstallState.totalBytes > 0L) {
+                                " / ${AppUpdateManager.formatBytes(updateInstallState.totalBytes)}"
+                            } else ""
+                            "Downloading ${updateInstallState.release.releaseTitle}... $pct$downloaded$total"
+                        }
+                        updateInstallState is UpdateInstallState.NeedsInstallPermission ->
+                            "Update downloaded & verified. Allow FinPulse to install apps in Android Settings to finish."
+                        updateInstallState is UpdateInstallState.ReadyToInstall ->
+                            "${updateInstallState.release.releaseTitle} verified and ready to install."
+                        updateInstallState is UpdateInstallState.Error ->
+                            updateInstallState.message
+                        updateCheckState is UpdateCheckState.Idle ->
+                            "Source: GitHub (${BuildConfig.GITHUB_REPO})"
+                        updateCheckState is UpdateCheckState.Checking ->
+                            "Checking GitHub for the latest release..."
+                        updateCheckState is UpdateCheckState.UpToDate ->
+                            "You're up to date (v${updateCheckState.currentVersionName})."
+                        updateCheckState is UpdateCheckState.UpdateAvailable ->
                             "New version available: ${updateCheckState.release.releaseTitle} (${updateCheckState.release.publishedAtLabel})"
-                        is UpdateCheckState.PrivateRepoRequired -> updateCheckState.message
-                        is UpdateCheckState.Error -> updateCheckState.message
+                        updateCheckState is UpdateCheckState.PrivateRepoRequired ->
+                            updateCheckState.message
+                        updateCheckState is UpdateCheckState.Error ->
+                            updateCheckState.message
+                        else -> "Source: GitHub (${BuildConfig.GITHUB_REPO})"
                     }
                     Text(
                         text = statusText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = when (updateCheckState) {
-                            is UpdateCheckState.UpdateAvailable -> MaterialTheme.colorScheme.primary
-                            is UpdateCheckState.PrivateRepoRequired, is UpdateCheckState.Error -> MaterialTheme.colorScheme.error
+                        color = when {
+                            updateInstallState is UpdateInstallState.Error -> MaterialTheme.colorScheme.error
+                            updateInstallState is UpdateInstallState.Downloading ||
+                                updateInstallState is UpdateInstallState.ReadyToInstall ||
+                                updateInstallState is UpdateInstallState.NeedsInstallPermission -> MaterialTheme.colorScheme.primary
+                            updateCheckState is UpdateCheckState.UpdateAvailable -> MaterialTheme.colorScheme.primary
+                            updateCheckState is UpdateCheckState.PrivateRepoRequired ||
+                                updateCheckState is UpdateCheckState.Error -> MaterialTheme.colorScheme.error
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
                     )
+
+                    if (updateInstallState is UpdateInstallState.Downloading) {
+                        val progress = updateInstallState.progress
+                        if (progress != null) {
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_update_progress_bar")
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_update_progress_bar")
+                            )
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = onManualCheckForUpdate,
-                            enabled = updateCheckState !is UpdateCheckState.Checking,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("check_for_update_button")
-                        ) {
-                            if (updateCheckState is UpdateCheckState.Checking) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Checking...")
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Check Update")
+                        when (updateInstallState) {
+                            is UpdateInstallState.Downloading -> {
+                                OutlinedButton(
+                                    onClick = onCancelUpdateDownload,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("cancel_update_download_button")
+                                ) {
+                                    Text("Cancel Download")
+                                }
                             }
-                        }
+                            is UpdateInstallState.NeedsInstallPermission -> {
+                                Button(
+                                    onClick = {
+                                        onGrantInstallPermission(
+                                            updateInstallState.release,
+                                            updateInstallState.apkFilePath
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("grant_install_permission_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.InstallMobile,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Allow & Install")
+                                }
+                            }
+                            is UpdateInstallState.ReadyToInstall -> {
+                                Button(
+                                    onClick = {
+                                        onLaunchReadyInstall(
+                                            updateInstallState.release,
+                                            updateInstallState.apkFilePath
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("install_ready_apk_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.InstallMobile,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Install Now")
+                                }
+                            }
+                            is UpdateInstallState.Error -> {
+                                Button(
+                                    onClick = { onInstallUpdateInApp(updateInstallState.release) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("retry_install_update_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Retry")
+                                }
+                                OutlinedButton(
+                                    onClick = { onDownloadUpdateInBrowser(updateInstallState.release) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.testTag("fallback_browser_update_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        contentDescription = "Open in browser",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Browser")
+                                }
+                            }
+                            UpdateInstallState.Idle -> {
+                                OutlinedButton(
+                                    onClick = onManualCheckForUpdate,
+                                    enabled = updateCheckState !is UpdateCheckState.Checking,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("check_for_update_button")
+                                ) {
+                                    if (updateCheckState is UpdateCheckState.Checking) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Checking...")
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Check Update")
+                                    }
+                                }
 
-                        if (updateCheckState is UpdateCheckState.UpdateAvailable) {
-                            Button(
-                                onClick = { onDownloadUpdate(updateCheckState.release) },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("download_update_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Download,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Download")
-                            }
-                        } else {
-                            FilledTonalButton(
-                                onClick = onOpenReleasesPage,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.testTag("open_releases_page_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = "Open GitHub Releases",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Releases")
+                                if (updateCheckState is UpdateCheckState.UpdateAvailable) {
+                                    Button(
+                                        onClick = { onInstallUpdateInApp(updateCheckState.release) },
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("download_update_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.InstallMobile,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Install Update")
+                                    }
+                                } else {
+                                    FilledTonalButton(
+                                        onClick = onOpenReleasesPage,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.testTag("open_releases_page_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                            contentDescription = "Open GitHub Releases",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Releases")
+                                    }
+                                }
                             }
                         }
                     }

@@ -2,18 +2,28 @@ package com.example.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import com.example.security.SecureTokenStorage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.coroutines.coroutineContext
 
 data class GitHubReleaseInfo(
     val versionName: String,
@@ -22,6 +32,8 @@ data class GitHubReleaseInfo(
     val releaseNotes: String,
     val releasePageUrl: String,
     val apkDownloadUrl: String,
+    val assetApiUrl: String = "",
+    val assetSizeBytes: Long = 0L,
     val publishedAtLabel: String,
     val assetUpdatedAtMillis: Long,
     val releaseIdentifier: String
@@ -36,15 +48,45 @@ sealed interface UpdateCheckState {
     data class Error(val message: String) : UpdateCheckState
 }
 
+sealed interface UpdateInstallState {
+    data object Idle : UpdateInstallState
+    data class Downloading(
+        val release: GitHubReleaseInfo,
+        val downloadedBytes: Long,
+        val totalBytes: Long
+    ) : UpdateInstallState {
+        val progress: Float?
+            get() = if (totalBytes > 0L) {
+                (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+            } else null
+    }
+    data class ReadyToInstall(
+        val release: GitHubReleaseInfo,
+        val apkFilePath: String
+    ) : UpdateInstallState
+    data class NeedsInstallPermission(
+        val release: GitHubReleaseInfo,
+        val apkFilePath: String
+    ) : UpdateInstallState
+    data class Error(
+        val release: GitHubReleaseInfo,
+        val message: String
+    ) : UpdateInstallState
+}
+
 /**
  * Checks GitHub Releases for newer FinPulse versions (supports both Public repos and
- * Private repos via an optional read-only GitHub token) and opens downloads via Intent.ACTION_VIEW.
+ * Private repos via an optional read-only GitHub token), downloads & verifies the APK
+ * inside private app cache, and launches Android's native Package Installer in-app.
  */
 object AppUpdateManager {
     private const val PREFS_NAME = "finpulse_update_prefs"
     private const val KEY_AUTO_CHECK = "auto_check_updates"
     private const val KEY_DISMISSED_RELEASE_ID = "dismissed_release_id"
-    private const val KEY_GITHUB_TOKEN = "github_read_token"
+    private const val UPDATES_CACHE_DIR = "app_updates"
+    private const val UPDATE_APK_FILENAME = "finpulse-update.apk"
+    private const val MAX_APK_BYTES = 200L * 1024L * 1024L
+    private const val MAX_REDIRECT_HOPS = 5
 
     private const val FALLBACK_RELEASE_URL =
         "https://github.com/${BuildConfig.GITHUB_REPO}/releases/latest"
@@ -82,6 +124,248 @@ object AppUpdateManager {
     fun dismissRelease(context: Context, releaseIdentifier: String) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_DISMISSED_RELEASE_ID, releaseIdentifier).apply()
+    }
+
+    fun clearCachedUpdates(context: Context) {
+        runCatching {
+            val dir = File(context.applicationContext.cacheDir, UPDATES_CACHE_DIR)
+            if (dir.exists()) {
+                dir.listFiles()?.forEach { it.delete() }
+            }
+        }
+    }
+
+    fun canInstallPackages(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+
+    fun buildInstallPermissionIntent(context: Context): Intent? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            )
+        } else {
+            null
+        }
+
+    fun launchApkInstaller(context: Context, apkFile: File): Result<Unit> {
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            return Result.failure(IllegalStateException("Downloaded APK file is missing. Please download again."))
+        }
+        return runCatching {
+            val apkUri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    suspend fun downloadUpdateApk(
+        context: Context,
+        release: GitHubReleaseInfo,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val updatesDir = File(appContext.cacheDir, UPDATES_CACHE_DIR).apply { mkdirs() }
+        val partFile = File(updatesDir, "$UPDATE_APK_FILENAME.part")
+        val finalFile = File(updatesDir, UPDATE_APK_FILENAME)
+
+        val token = getGitHubToken(appContext).trim()
+        val useApiAssetEndpoint = token.isNotBlank() && release.assetApiUrl.isNotBlank()
+        val initialUrl = if (useApiAssetEndpoint) {
+            release.assetApiUrl
+        } else {
+            release.apkDownloadUrl.ifBlank { FALLBACK_APK_URL }
+        }
+
+        if (!isTrustedGitHubUrl(initialUrl)) {
+            return@withContext Result.failure(IllegalArgumentException("Untrusted update download URL."))
+        }
+
+        var connection: HttpURLConnection? = null
+        try {
+            partFile.delete()
+            connection = openFollowingTrustedRedirects(
+                startUrl = initialUrl,
+                token = token,
+                acceptOctetStream = useApiAssetEndpoint
+            )
+
+            val responseCode = connection.responseCode
+            if (responseCode !in 200..299) {
+                return@withContext Result.failure(
+                    IllegalStateException("Download failed (HTTP $responseCode). Try again or open in browser.")
+                )
+            }
+
+            val contentLength = connection.contentLengthLong.takeIf { it > 0L } ?: release.assetSizeBytes
+            if (contentLength > MAX_APK_BYTES) {
+                return@withContext Result.failure(
+                    IllegalStateException("Update file exceeds maximum allowed size.")
+                )
+            }
+
+            var downloaded = 0L
+            var lastReportedBytes = 0L
+            var lastReportedTime = 0L
+
+            BufferedInputStream(connection.inputStream).use { input ->
+                FileOutputStream(partFile).use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        downloaded += read
+                        if (downloaded > MAX_APK_BYTES) {
+                            throw IllegalStateException("Update file exceeds maximum allowed size.")
+                        }
+                        output.write(buffer, 0, read)
+                        val now = System.currentTimeMillis()
+                        if (downloaded - lastReportedBytes >= 65_536L || now - lastReportedTime >= 90L) {
+                            lastReportedBytes = downloaded
+                            lastReportedTime = now
+                            onProgress(downloaded, contentLength)
+                        }
+                    }
+                    output.flush()
+                }
+            }
+            onProgress(downloaded, if (contentLength > 0L) contentLength else downloaded)
+
+            val verificationError = verifyDownloadedApk(appContext, partFile)
+            if (verificationError != null) {
+                partFile.delete()
+                return@withContext Result.failure(IllegalStateException(verificationError))
+            }
+
+            if (finalFile.exists()) finalFile.delete()
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            }
+
+            Result.success(finalFile)
+        } catch (ce: CancellationException) {
+            partFile.delete()
+            throw ce
+        } catch (e: Exception) {
+            partFile.delete()
+            Result.failure(e)
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun openFollowingTrustedRedirects(
+        startUrl: String,
+        token: String,
+        acceptOctetStream: Boolean
+    ): HttpURLConnection {
+        var currentUrl = startUrl
+        var hops = 0
+        while (hops <= MAX_REDIRECT_HOPS) {
+            if (!isTrustedGitHubUrl(currentUrl)) {
+                throw SecurityException("Blocked redirect to untrusted host.")
+            }
+            val parsedUri = Uri.parse(currentUrl)
+            val host = parsedUri.host?.lowercase(Locale.US).orEmpty()
+            val isGitHubApiOrWeb = host == "api.github.com" || host == "github.com"
+
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                useCaches = false
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                setRequestProperty("User-Agent", "FinPulse-Android/${BuildConfig.VERSION_NAME}")
+                if (acceptOctetStream && host == "api.github.com") {
+                    setRequestProperty("Accept", "application/octet-stream")
+                }
+                if (token.isNotBlank() && isGitHubApiOrWeb) {
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
+            }
+
+            val code = conn.responseCode
+            if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                code == HttpURLConnection.HTTP_SEE_OTHER ||
+                code == 307 ||
+                code == 308
+            ) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank()) {
+                    throw IllegalStateException("Invalid redirect from GitHub.")
+                }
+                currentUrl = URL(URL(currentUrl), location).toString()
+                hops++
+            } else {
+                return conn
+            }
+        }
+        throw IllegalStateException("Too many redirects while downloading update.")
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyDownloadedApk(context: Context, apkFile: File): String? {
+        if (!apkFile.exists() || apkFile.length() < 1024L) {
+            return "Downloaded update appears incomplete."
+        }
+        // Check ZIP/APK magic header: PK\x03\x04
+        val header = ByteArray(4)
+        val readCount = runCatching {
+            FileInputStream(apkFile).use { it.read(header) }
+        }.getOrDefault(0)
+        if (readCount < 4 ||
+            header[0] != 0x50.toByte() ||
+            header[1] != 0x4B.toByte() ||
+            header[2] != 0x03.toByte() ||
+            header[3] != 0x04.toByte()
+        ) {
+            return "Downloaded file is not a valid Android APK."
+        }
+
+        // Verify the APK's packageName matches FinPulse
+        val pm = context.packageManager
+        val archiveInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+            }
+        }.getOrNull() ?: return "Could not inspect downloaded APK package."
+
+        if (archiveInfo.packageName != context.packageName) {
+            return "Update package ID mismatch (${archiveInfo.packageName}). Blocked for safety."
+        }
+        return null
+    }
+
+    fun formatBytes(bytes: Long): String {
+        if (bytes <= 0L) return "0 MB"
+        val mb = bytes.toDouble() / (1024.0 * 1024.0)
+        return if (mb >= 1.0) {
+            String.format(Locale.US, "%.1f MB", mb)
+        } else {
+            val kb = bytes.toDouble() / 1024.0
+            String.format(Locale.US, "%.0f KB", kb)
+        }
     }
 
     suspend fun checkForUpdate(context: Context): UpdateCheckState = withContext(Dispatchers.IO) {
@@ -133,6 +417,8 @@ object AppUpdateManager {
             val releaseId = json.optLong("id", 0L).toString()
 
             var apkUrl = FALLBACK_APK_URL
+            var assetApiUrl = ""
+            var assetSizeBytes = 0L
             var assetUpdatedIso = publishedAtIso
             var assetId = releaseId
 
@@ -143,6 +429,8 @@ object AppUpdateManager {
                     val assetName = asset.optString("name", "")
                     if (assetName.endsWith(".apk", ignoreCase = true)) {
                         apkUrl = asset.optString("browser_download_url").ifBlank { FALLBACK_APK_URL }
+                        assetApiUrl = asset.optString("url", "")
+                        assetSizeBytes = asset.optLong("size", 0L)
                         assetUpdatedIso = asset.optString("updated_at").ifBlank { publishedAtIso }
                         assetId = "${asset.optLong("id", 0L)}_$assetUpdatedIso"
                         break
@@ -173,12 +461,15 @@ object AppUpdateManager {
                         releaseNotes = releaseBody.trim(),
                         releasePageUrl = htmlUrl,
                         apkDownloadUrl = apkUrl,
+                        assetApiUrl = assetApiUrl,
+                        assetSizeBytes = assetSizeBytes,
                         publishedAtLabel = publishedLabel,
                         assetUpdatedAtMillis = assetUpdatedMillis,
                         releaseIdentifier = remoteVersionCode?.let { "build_$it" } ?: assetId
                     )
                 )
             } else {
+                clearCachedUpdates(context)
                 UpdateCheckState.UpToDate(
                     currentVersionName = BuildConfig.VERSION_NAME,
                     checkedAtMillis = System.currentTimeMillis()
@@ -266,7 +557,7 @@ object AppUpdateManager {
         val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pm.getPackageInfo(
                 context.packageName,
-                android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                PackageManager.PackageInfoFlags.of(0)
             )
         } else {
             pm.getPackageInfo(context.packageName, 0)
